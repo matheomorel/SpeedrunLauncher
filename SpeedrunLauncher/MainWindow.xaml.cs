@@ -3,6 +3,7 @@ using CmlLib.Core;
 using CmlLib.Core.Auth;
 using CmlLib.Core.ModLoaders.FabricMC;
 using CmlLib.Core.ProcessBuilder;
+using SpeedrunLauncher.Core;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -23,7 +24,6 @@ public partial class MainWindow : Window
     private const string MinecraftVersion = "26.3";
     private const string FabricLoaderVersion = "0.20.1";
     private const string FabricProfileId = "fabric-loader-0.20.1-26.3";
-    private const string EventSeed = "3970080857894574269";
     private const string MenuModFileName = "speedrunlauncher-menu-1.0.0.jar";
     private const string TimerModFileName = "timer-for-speedruns-v1.4.4.jar";
     private const string TimerModSha1 = "4480E8E8AF45C39645AE4EB6AB03F21D547FAF9F";
@@ -32,8 +32,13 @@ public partial class MainWindow : Window
     private readonly string _dataDirectory =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                      "SpeedrunLauncher");
-    private readonly string _profileFile;
-    private readonly string _eventFile;
+    private LauncherPaths _paths;
+    private LauncherSettings _settings = new();
+    private EventConfig _eventConfig = new();
+    private RunHistoryStore _history;
+    private ConversionQueue _conversionQueue;
+    private readonly SemaphoreSlim _conversionLock = new(1, 1);
+
     private Process? _recorder;
     private Task? _recorderProgressTask;
     private Task<string>? _recorderErrorTask;
@@ -45,6 +50,10 @@ public partial class MainWindow : Window
     private TcpListener? _runSignalListener;
     private CancellationTokenSource? _runSignalCancellation;
     private string? _runSignalToken;
+    private string? _pendingRunId;
+    private string? _pendingWorldName;
+    private CategoryDefinition? _pendingCategory;
+    private RunSession? _session;
     private string? _skinPath;
     private string? _originalRecording;
     private bool _runActive;
@@ -56,13 +65,85 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Directory.CreateDirectory(_dataDirectory);
-        _profileFile = Path.Combine(_dataDirectory, "profile.json");
-        _eventFile = Path.Combine(_dataDirectory, "event.json");
+        _settings = LoadSettings();
+        _paths = new LauncherPaths(_dataDirectory, _settings.InstanceDirectory);
+        _paths.EnsureCreated();
+        _history = new RunHistoryStore(_paths.HistoryFile);
+        _conversionQueue = new ConversionQueue(Path.Combine(_dataDirectory, "conversion-queue.json"));
+        var recovered = _history.RecoverInterruptedRuns();
         LoadProfile();
         LoadEvent();
+        ApplySettingsToUi();
+        RefreshHistoryText();
         CheckIntegrity();
-        VersionValue.LostFocus += (_, _) => SaveEvent();
-        SeedValue.LostFocus += (_, _) => SaveEvent();
+        if (recovered > 0)
+            StatusText.Text = $"{recovered} run(s) interrompue(s) récupérée(s) dans l'historique";
+        _ = ProcessConversionQueueAsync();
+    }
+
+    private LauncherSettings LoadSettings()
+    {
+        try
+        {
+            return (JsonStore.Load<LauncherSettings>(Path.Combine(_dataDirectory, "settings.json"))
+                    ?? new LauncherSettings()).Normalized();
+        }
+        catch
+        {
+            return new LauncherSettings().Normalized();
+        }
+    }
+
+    private void ApplySettingsToUi()
+    {
+        RamBox.Text = _settings.MaximumRamMb.ToString(CultureInfo.InvariantCulture);
+        ResolutionBox.Text = $"{_settings.ScreenWidth}x{_settings.ScreenHeight}";
+        FpsBox.Text = _settings.Recording.Fps.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private bool TryReadSettingsFromUi(out string error)
+    {
+        error = "";
+        if (!int.TryParse(RamBox.Text.Trim(), out var ram) || ram < 1024)
+        {
+            error = "La RAM doit être un nombre de Mo supérieur ou égal à 1024.";
+            return false;
+        }
+        var resolution = ResolutionBox.Text.Trim().ToLowerInvariant().Split('x');
+        if (resolution.Length != 2 ||
+            !int.TryParse(resolution[0], out var width) ||
+            !int.TryParse(resolution[1], out var height) ||
+            width < 640 || height < 360)
+        {
+            error = "La résolution doit être au format 1280x720.";
+            return false;
+        }
+        if (!int.TryParse(FpsBox.Text.Trim(), out var fps) || fps is < 15 or > 240)
+        {
+            error = "Les FPS de capture doivent être entre 15 et 240.";
+            return false;
+        }
+        _settings.MaximumRamMb = ram;
+        _settings.MinimumRamMb = Math.Min(_settings.MinimumRamMb, ram);
+        _settings.ScreenWidth = width;
+        _settings.ScreenHeight = height;
+        _settings.Recording.Fps = fps;
+        _settings.SelectedCategoryId = SelectedCategory().Id;
+        _settings.Normalized();
+        JsonStore.Save(_paths.SettingsFile, _settings);
+        return true;
+    }
+
+    private CategoryDefinition SelectedCategory() =>
+        CategoryBox.SelectedItem as CategoryDefinition ?? _eventConfig.SelectCategory(_settings.SelectedCategoryId);
+
+    private void CategoryBox_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (CategoryBox.SelectedItem is not CategoryDefinition category) return;
+        VersionValue.Text = category.MinecraftVersion;
+        SeedValue.Text = category.Seed;
+        _settings.SelectedCategoryId = category.Id;
+        RefreshHistoryText();
     }
 
     private void ImportSkin_Click(object sender, RoutedEventArgs e)
@@ -77,26 +158,12 @@ public partial class MainWindow : Window
 
         try
         {
-            using var stream = File.OpenRead(dialog.FileName);
-            if (stream.Length < 24)
-                throw new InvalidDataException("Le fichier PNG est invalide.");
-
-            Span<byte> header = stackalloc byte[24];
-            stream.ReadExactly(header);
-            byte[] signature = [137, 80, 78, 71, 13, 10, 26, 10];
-            if (!header[..8].SequenceEqual(signature))
-                throw new InvalidDataException("Le fichier sélectionné n'est pas un PNG valide.");
-
-            int width = ReadBigEndianInt(header.Slice(16, 4));
-            int height = ReadBigEndianInt(header.Slice(20, 4));
-            if (!((width == 64 && height == 64) || (width == 64 && height == 32)))
-                throw new InvalidDataException("Dimensions acceptées : 64×64 ou 64×32 pixels.");
-
-            var destination = Path.Combine(_dataDirectory, "skin.png");
-            File.Copy(dialog.FileName, destination, true);
-            _skinPath = destination;
-            ShowSkinPreview(destination);
-            SkinStatus.Text = $"Skin importé : {Path.GetFileName(dialog.FileName)}";
+            Validation.ValidateSkinPng(dialog.FileName);
+            File.Copy(dialog.FileName, _paths.SkinFile, true);
+            _skinPath = _paths.SkinFile;
+            SkinResourcePack.Install(_skinPath, _paths.InstanceDirectory);
+            ShowSkinPreview(_skinPath);
+            SkinStatus.Text = $"Skin importé et appliqué à l'instance : {Path.GetFileName(dialog.FileName)}";
             StatusText.Text = "Skin prêt · profil à enregistrer";
             SaveProfile();
         }
@@ -121,9 +188,6 @@ public partial class MainWindow : Window
         SkinPlaceholder.Visibility = Visibility.Collapsed;
     }
 
-    private static int ReadBigEndianInt(ReadOnlySpan<byte> bytes) =>
-        (bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
-
     private async void Launch_Click(object sender, RoutedEventArgs e)
     {
         if (_eventConfigurationError)
@@ -144,35 +208,35 @@ public partial class MainWindow : Window
         }
 
         var username = UsernameBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(username) ||
-            username.Length > 16 ||
-            username.Any(c =>
-                !((c >= 'A' && c <= 'Z') ||
-                  (c >= 'a' && c <= 'z') ||
-                  (c >= '0' && c <= '9') ||
-                  c == '_')))
+        if (!Validation.IsValidUsername(username))
         {
             MessageBox.Show("Le pseudo doit contenir 1 à 16 lettres, chiffres ou underscores.",
                 "Pseudo invalide", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
-        var version = VersionValue.Text.Trim();
-        var seed = SeedValue.Text.Trim();
+        if (!TryReadSettingsFromUi(out var settingsError))
+        {
+            MessageBox.Show(settingsError, "Réglages invalides",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var category = SelectedCategory();
+        var version = category.MinecraftVersion;
+        var seed = category.Seed;
         if (!string.Equals(version, MinecraftVersion, StringComparison.Ordinal))
         {
             MessageBox.Show($"Cet événement utilise Minecraft {MinecraftVersion}.",
                 "Version non prise en charge", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-
-        if (!long.TryParse(seed, out _))
+        if (!Validation.IsValidSeed(seed))
         {
             MessageBox.Show("La seed doit être un nombre entier valide.",
                 "Seed invalide", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-
         if (FindExecutable("ffmpeg.exe") is null)
         {
             MessageBox.Show(
@@ -183,31 +247,17 @@ public partial class MainWindow : Window
             return;
         }
 
-        var manifestFile = Path.Combine(_dataDirectory, "mods", "manifest.json");
-        if (File.Exists(manifestFile))
-        {
-            var integrityError = VerifyMods();
-            if (integrityError is not null)
-            {
-                MessageBox.Show(integrityError,
-                    "Pack officiel non conforme", MessageBoxButton.OK, MessageBoxImage.Stop);
-                StatusText.Text = "Lancement bloqué · intégrité des mods invalide";
-                CheckIntegrity();
-                return;
-            }
-        }
-
         _launchInProgress = true;
         LaunchButton.IsEnabled = false;
         try
         {
             SaveProfile();
             SaveEvent();
+            _paths.EnsureCreated();
+            EnsureOfficialPack();
 
-            StatusText.Text = $"Préparation de Minecraft {version}...";
-            var minecraftDirectory = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), ".minecraft");
-            var minecraftPath = new MinecraftPath(minecraftDirectory);
+            StatusText.Text = $"Préparation de Minecraft {version} dans l'instance isolée...";
+            var minecraftPath = new MinecraftPath(_paths.InstanceDirectory);
             var minecraftLauncher = new MinecraftLauncher(minecraftPath);
             minecraftLauncher.FileProgressChanged += (_, progress) =>
                 Dispatcher.BeginInvoke(() =>
@@ -222,15 +272,30 @@ public partial class MainWindow : Window
                 throw new InvalidDataException($"Profil Fabric inattendu : {installedProfileId}");
             StatusText.Text = "Installation des dépendances Fabric...";
             await minecraftLauncher.InstallAsync(installedProfileId);
-            EnsureRequiredMods(minecraftDirectory);
 
-            PrepareRunSignal(minecraftDirectory, seed);
+            ModPack.InstallAndVerifyStrict(_paths.PackDirectory, _paths.ManifestFile, _paths.InstanceModsDirectory);
+            if (_skinPath is not null && File.Exists(_skinPath))
+                SkinResourcePack.Install(_skinPath, _paths.InstanceDirectory);
+
+            _pendingRunId = Guid.NewGuid().ToString("N");
+            _pendingWorldName = "Speedrun-" + _pendingRunId[..8];
+            _pendingCategory = category;
+            PrepareRunSignal(seed, category);
+
             StatusText.Text = "Démarrage de Minecraft...";
-            var process = await minecraftLauncher.BuildProcessAsync(FabricProfileId, new MLaunchOption
+            var launchOption = new MLaunchOption
             {
                 Session = MSession.CreateOfflineSession(username),
-                MaximumRamMb = 4096
-            });
+                MaximumRamMb = _settings.MaximumRamMb,
+                MinimumRamMb = _settings.MinimumRamMb,
+                ScreenWidth = _settings.ScreenWidth,
+                ScreenHeight = _settings.ScreenHeight,
+                FullScreen = _settings.FullScreen
+            };
+            if (!string.IsNullOrWhiteSpace(_settings.JavaPath))
+                launchOption.JavaPath = _settings.JavaPath;
+
+            var process = await minecraftLauncher.BuildProcessAsync(FabricProfileId, launchOption);
             process.StartInfo.RedirectStandardOutput = true;
             process.StartInfo.RedirectStandardError = true;
             if (!process.Start())
@@ -257,7 +322,7 @@ public partial class MainWindow : Window
             StopRunSignalListener();
             StatusText.Text = "Échec du lancement de Minecraft";
             MessageBox.Show(
-                $"Impossible de lancer Minecraft directement.\n\n{ex.Message}\n\nVérifiez que les fichiers Minecraft de la version sélectionnée peuvent être téléchargés ou réparés.",
+                $"Impossible de lancer Minecraft directement.\n\n{ex.Message}\n\nVérifiez le pack officiel, l'instance isolée et la connexion pour télécharger ou réparer les fichiers du jeu.",
                 "Erreur de lancement",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -271,38 +336,69 @@ public partial class MainWindow : Window
 
     private async void Finish_Click(object sender, RoutedEventArgs e)
     {
-        if (!_runActive) return;
-
+        if (!_runActive || _session is null) return;
+        _session.Finish();
         await CompleteRunAsync();
     }
 
-    private void EnsureRequiredMods(string minecraftDirectory)
+    private async void Abandon_Click(object sender, RoutedEventArgs e)
     {
-        var modsDirectory = Path.Combine(minecraftDirectory, "mods");
-        Directory.CreateDirectory(modsDirectory);
+        if (!_runActive || _session is null) return;
+        _session.Abandon();
+        await CompleteRunAsync();
+    }
 
-        var timerPath = Path.Combine(modsDirectory, TimerModFileName);
-        var timerSource = FindModSource(TimerModFileName, includeDownloads: true);
-        if (!File.Exists(timerPath) ||
-            !Sha1(timerPath).Equals(TimerModSha1, StringComparison.OrdinalIgnoreCase))
+    private void Split_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_runActive || _session is null) return;
+        var split = _session.AddSplit($"Split {_session.Record.Splits.Count + 1}");
+        _history.Update(_session.Record);
+        StatusText.Text = $"{split.Name} · {RunSession.FormatTime(TimeSpan.FromMilliseconds(split.ElapsedMilliseconds))}";
+    }
+
+    /// <summary>
+    /// Pack officiel strict : si aucun manifeste n'existe encore, il est créé une fois
+    /// à partir des mods fournis avec le launcher. Ensuite, seul le manifeste fait foi :
+    /// tout jar absent, modifié ou supplémentaire dans l'instance bloque le lancement.
+    /// </summary>
+    private void EnsureOfficialPack()
+    {
+        Directory.CreateDirectory(_paths.PackDirectory);
+        if (!File.Exists(_paths.ManifestFile))
         {
-            if (timerSource is null)
-                throw new FileNotFoundException(
-                    $"Mod de chronomètre manquant ou invalide. Placez {TimerModFileName} dans Téléchargements.");
-            if (!Sha1(timerSource).Equals(TimerModSha1, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Le fichier source {TimerModFileName} n'est pas la version 1.4.4 attendue.");
-            File.Copy(timerSource, timerPath, true);
+            foreach (var fileName in new[] { MenuModFileName, TimerModFileName })
+            {
+                var destination = Path.Combine(_paths.PackDirectory, fileName);
+                if (File.Exists(destination)) continue;
+                var source = FindModSource(fileName, includeDownloads: fileName == TimerModFileName)
+                    ?? throw new FileNotFoundException(
+                        fileName == TimerModFileName
+                            ? $"Mod de chronomètre manquant. Placez {TimerModFileName} dans Téléchargements ou dans le pack officiel."
+                            : "Le mod du launcher n'est pas inclus. Recompilez SpeedrunLauncherMod et publiez le launcher avec son dossier mods.");
+                File.Copy(source, destination, overwrite: false);
+            }
+            var timerPath = Path.Combine(_paths.PackDirectory, TimerModFileName);
+            if (!Hashing.Sha1(timerPath).Equals(TimerModSha1, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Le fichier {TimerModFileName} n'est pas la version 1.4.4 attendue.");
+            var manifest = ModPack.CreateManifestFromPackDirectory(
+                _paths.PackDirectory, MinecraftVersion, FabricLoaderVersion,
+                [MenuModFileName, TimerModFileName]);
+            ModPack.SaveManifest(_paths.ManifestFile, manifest);
+            return;
         }
 
-        if (!Sha1(timerPath).Equals(TimerModSha1, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Le fichier {TimerModFileName} n'est pas la version 1.4.4 attendue.");
-
-        var menuSource = FindModSource(MenuModFileName, includeDownloads: false)
-            ?? throw new FileNotFoundException(
-                "Le mod du launcher n'est pas inclus. Recompilez SpeedrunLauncherMod et publiez le launcher avec son dossier mods.");
-        var menuPath = Path.Combine(modsDirectory, MenuModFileName);
-        if (!File.Exists(menuPath) || !Sha256(menuPath).Equals(Sha256(menuSource), StringComparison.OrdinalIgnoreCase))
-            File.Copy(menuSource, menuPath, true);
+        // Manifeste existant : on peut recopier un fichier du pack depuis le bundle
+        // uniquement s'il correspond exactement au hash du manifeste.
+        var existing = ModPack.LoadManifest(_paths.ManifestFile);
+        foreach (var entry in existing.Mods)
+        {
+            var destination = Path.Combine(_paths.PackDirectory, entry.File);
+            if (File.Exists(destination)) continue;
+            var source = FindModSource(entry.File, includeDownloads: false);
+            if (source is not null &&
+                Hashing.Sha256(source).Equals(entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                File.Copy(source, destination, overwrite: false);
+        }
     }
 
     private static string? FindModSource(string fileName, bool includeDownloads)
@@ -323,11 +419,10 @@ public partial class MainWindow : Window
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 "Downloads", fileName));
         }
-
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    private void PrepareRunSignal(string minecraftDirectory, string seed)
+    private void PrepareRunSignal(string seed, CategoryDefinition category)
     {
         StopRunSignalListener();
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -336,13 +431,15 @@ public partial class MainWindow : Window
         {
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            var configDirectory = Path.Combine(minecraftDirectory, "config");
-            Directory.CreateDirectory(configDirectory);
+            Directory.CreateDirectory(_paths.InstanceConfigDirectory);
             File.WriteAllText(
-                Path.Combine(configDirectory, "speedrunlauncher.properties"),
-                $"seed={seed}{Environment.NewLine}signal-port={port}{Environment.NewLine}signal-token={token}{Environment.NewLine}",
+                Path.Combine(_paths.InstanceConfigDirectory, "speedrunlauncher.properties"),
+                SignalProtocol.BuildModConfig(
+                    seed, port, token,
+                    _pendingRunId ?? Guid.NewGuid().ToString("N"),
+                    category.Id,
+                    _pendingWorldName ?? "Speedrun"),
                 Encoding.ASCII);
-
             _runSignalListener = listener;
             _runSignalCancellation = new CancellationTokenSource();
             _runSignalToken = token;
@@ -356,13 +453,11 @@ public partial class MainWindow : Window
 
     private async Task WaitForRunSignalAsync()
     {
-        var listener = _runSignalListener
-            ?? throw new InvalidOperationException("Le signal de run n'a pas été préparé.");
-        var cancellation = _runSignalCancellation
-            ?? throw new InvalidOperationException("Le signal de run n'a pas été préparé.");
+        var listener = _runSignalListener;
+        var cancellation = _runSignalCancellation;
+        var expectedToken = _runSignalToken;
+        if (listener is null || cancellation is null || expectedToken is null) return;
         var token = cancellation.Token;
-        var expectedToken = _runSignalToken
-            ?? throw new InvalidOperationException("Le jeton de run n'a pas été préparé.");
 
         try
         {
@@ -370,25 +465,26 @@ public partial class MainWindow : Window
             {
                 using var client = await listener.AcceptTcpClientAsync(token);
                 var stream = client.GetStream();
-                using var reader = new StreamReader(stream, Encoding.UTF8, false, 128, true);
-                using var writer = new StreamWriter(stream, new UTF8Encoding(false), 128, true)
+                using var reader = new StreamReader(stream, Encoding.UTF8, false, 1024, true);
+                using var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, true)
                 {
                     AutoFlush = true
                 };
-                var receivedToken = await reader.ReadLineAsync(token);
-                if (!string.Equals(receivedToken, expectedToken, StringComparison.Ordinal))
+                var tokenLine = await reader.ReadLineAsync(token);
+                string? eventLine = null;
+                // Protocole v2 : une seconde ligne optionnelle. On ne bloque pas
+                // indéfiniment un client v1 qui n'en enverra pas.
+                using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                readTimeout.CancelAfter(TimeSpan.FromMilliseconds(300));
+                try { eventLine = await reader.ReadLineAsync(readTimeout.Token); }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+
+                if (!SignalProtocol.TryParse(tokenLine, eventLine, expectedToken, out var signal))
                     continue;
 
-                var beginOperation = await Dispatcher.InvokeAsync(BeginRunAsync);
-                var recordingStarted = await beginOperation;
-                await writer.WriteLineAsync(recordingStarted
-                    ? "STARTED"
-                    : "ERROR L'enregistrement de l'écran n'a pas démarré.");
-                if (recordingStarted)
-                {
-                    StopRunSignalListener();
-                    return;
-                }
+                var handled = await Dispatcher.InvokeAsync(() => HandleRunSignalAsync(signal));
+                var ok = await handled;
+                await writer.WriteLineAsync(ok ? "STARTED" : "ERROR Le signal de run n'a pas pu être traité.");
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -402,12 +498,31 @@ public partial class MainWindow : Window
             await Dispatcher.InvokeAsync(() =>
             {
                 StatusText.Text = "Impossible de recevoir le signal de démarrage de la run.";
-                MessageBox.Show(
-                    ex.Message,
-                    "Signal de run indisponible",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Error);
+                MessageBox.Show(ex.Message, "Signal de run indisponible",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
             });
+        }
+    }
+
+    private async Task<bool> HandleRunSignalAsync(RunSignal signal)
+    {
+        switch (signal.Event)
+        {
+            case RunSignalEvent.Start:
+                return await BeginRunAsync(signal);
+            case RunSignalEvent.Finish:
+                if (_session is null) return false;
+                _session.Finish(signal.ElapsedMilliseconds);
+                await CompleteRunAsync();
+                return true;
+            case RunSignalEvent.Abandon:
+            case RunSignalEvent.Reset:
+                if (_session is null) return false;
+                _session.Abandon(signal.ElapsedMilliseconds);
+                await CompleteRunAsync();
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -421,24 +536,48 @@ public partial class MainWindow : Window
         _runSignalToken = null;
     }
 
-    private async Task<bool> BeginRunAsync()
+    private async Task<bool> BeginRunAsync(RunSignal signal)
     {
         if (_runActive)
             return true;
 
         try
         {
-            await StartRecordingAsync();
+            var category = _pendingCategory ?? SelectedCategory();
+            var record = new RunRecord
+            {
+                Id = signal.RunId ?? _pendingRunId ?? Guid.NewGuid().ToString("N"),
+                Username = UsernameBox.Text.Trim(),
+                CategoryId = signal.CategoryId ?? category.Id,
+                CategoryName = category.Name,
+                Seed = signal.Seed ?? category.Seed,
+                MinecraftVersion = category.MinecraftVersion,
+                WorldName = signal.WorldName ?? _pendingWorldName ?? ""
+            };
+            _session = new RunSession(record);
+            _history.Add(record);
+            await StartRecordingAsync(record);
+            record.OriginalRecording = _originalRecording;
+            _history.Update(record);
             _runActive = true;
             FinishButton.Visibility = Visibility.Visible;
-            StatusText.Text = "Run lancée · enregistrement de l'écran actif";
+            AbandonButton.Visibility = Visibility.Visible;
+            SplitButton.Visibility = Visibility.Visible;
+            StatusText.Text = "Run lancée · enregistrement actif";
             return true;
         }
         catch (Exception ex)
         {
+            if (_session is not null)
+            {
+                _session.Abandon();
+                _session.Record.Notes = "Enregistrement non démarré : " + ex.Message;
+                _history.Update(_session.Record);
+                _session = null;
+            }
             StatusText.Text = "Run non démarrée · enregistrement indisponible";
             MessageBox.Show(
-                $"La run n'a pas été démarrée, car l'enregistrement de l'écran n'a pas pu commencer.\n\n{ex.Message}",
+                $"La run n'a pas été démarrée, car l'enregistrement n'a pas pu commencer.\n\n{ex.Message}",
                 "Enregistrement indisponible",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -456,14 +595,8 @@ public partial class MainWindow : Window
             _minecraftStandardErrorCapture
         }.Where(task => task is not null).Cast<Task>().ToArray();
         Exception? captureError = null;
-        try
-        {
-            await Task.WhenAll(outputCaptureTasks);
-        }
-        catch (Exception ex)
-        {
-            captureError = ex;
-        }
+        try { await Task.WhenAll(outputCaptureTasks); }
+        catch (Exception ex) { captureError = ex; }
 
         await Dispatcher.InvokeAsync(() =>
         {
@@ -476,8 +609,11 @@ public partial class MainWindow : Window
             _minecraftStandardErrorCapture = null;
             LaunchButton.IsEnabled = !_runActive && !_launchInProgress;
             StopRunSignalListener();
-            if (_runActive)
+            if (_runActive && _session is not null)
+            {
+                _session.ClassifyGameExit(exitCode);
                 _ = CompleteRunAsync();
+            }
             else if (exitCode != 0)
             {
                 StatusText.Text = $"Minecraft fermé avec une erreur (code {exitCode})";
@@ -498,12 +634,7 @@ public partial class MainWindow : Window
     private static async Task CaptureProcessOutputAsync(StreamReader reader, string path)
     {
         await using var stream = new FileStream(
-            path,
-            FileMode.Create,
-            FileAccess.Write,
-            FileShare.ReadWrite,
-            4096,
-            useAsync: true);
+            path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 4096, useAsync: true);
         await using var writer = new StreamWriter(stream);
         string? line;
         while ((line = await reader.ReadLineAsync()) is not null)
@@ -512,20 +643,40 @@ public partial class MainWindow : Window
 
     private async Task CompleteRunAsync()
     {
+        var record = _session?.Record;
         _runActive = false;
         FinishButton.Visibility = Visibility.Collapsed;
+        AbandonButton.Visibility = Visibility.Collapsed;
+        SplitButton.Visibility = Visibility.Collapsed;
         StatusText.Text = "Run terminée · finalisation de la vidéo...";
         try
         {
             await StopRecordingAsync();
-            await ConvertRecordingAsync();
+            if (record is not null)
+            {
+                record.OriginalRecording = _originalRecording;
+                if (_originalRecording is not null && File.Exists(_originalRecording))
+                {
+                    var job = _conversionQueue.Enqueue(record.Id, _originalRecording, _settings.Recording);
+                    record.ConvertedRecording = job.OutputFile;
+                    record.MetadataFile = WriteRunMetadata(record);
+                }
+                _history.Update(record);
+            }
             StatusText.Text = _originalRecording is null
                 ? "Run terminée · aucune vidéo n'a été enregistrée"
-                : "Run terminée · vidéo finalisée";
-            await SendDiscordResultAsync();
+                : "Run terminée · conversion en file";
+            RefreshHistoryText();
+            _ = ProcessConversionQueueAsync();
+            await SendDiscordResultAsync(record);
         }
         catch (Exception ex)
         {
+            if (record is not null)
+            {
+                record.Notes = "Erreur de traitement vidéo : " + ex.Message;
+                _history.Update(record);
+            }
             StatusText.Text = "Run terminée · erreur de traitement vidéo";
             MessageBox.Show(
                 $"La run est terminée, mais le traitement de la vidéo a échoué.\n\n{ex.Message}",
@@ -533,19 +684,32 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
         }
+        finally
+        {
+            _session = null;
+            LaunchButton.IsEnabled = !_gameSessionActive && !_launchInProgress;
+        }
     }
 
-    private async Task StartRecordingAsync()
+    private string WriteRunMetadata(RunRecord record)
+    {
+        var directory = Path.GetDirectoryName(record.OriginalRecording) ?? _paths.RunsDirectory;
+        var path = Path.Combine(directory, Path.GetFileNameWithoutExtension(record.OriginalRecording) + ".json");
+        JsonStore.Save(path, record);
+        return path;
+    }
+
+    private async Task StartRecordingAsync(RunRecord record)
     {
         var ffmpeg = FindExecutable("ffmpeg.exe")
             ?? throw new FileNotFoundException(
                 "FFmpeg est introuvable. Installez ffmpeg.exe dans %LOCALAPPDATA%\\SpeedrunLauncher ou ajoutez-le au PATH.");
 
-        var runsDirectory = Path.Combine(_dataDirectory, "runs");
-        Directory.CreateDirectory(runsDirectory);
-        var stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + "_" + Guid.NewGuid().ToString("N")[..8];
-        _originalRecording =
-            Path.Combine(runsDirectory, $"{stamp}_{Sanitize(UsernameBox.Text)}_original.mp4");
+        Directory.CreateDirectory(_paths.RunsDirectory);
+        var stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + "_" + record.Id[..Math.Min(8, record.Id.Length)];
+        _originalRecording = Path.Combine(
+            _paths.RunsDirectory,
+            $"{stamp}_{Validation.SanitizeFileName(record.Username)}_{record.CategoryId}_original.mp4");
 
         var info = new ProcessStartInfo
         {
@@ -556,25 +720,9 @@ public partial class MainWindow : Window
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        info.ArgumentList.Add("-hide_banner");
-        info.ArgumentList.Add("-loglevel");
-        info.ArgumentList.Add("error");
-        info.ArgumentList.Add("-y");
-        info.ArgumentList.Add("-f");
-        info.ArgumentList.Add("gdigrab");
-        info.ArgumentList.Add("-framerate");
-        info.ArgumentList.Add("60");
-        info.ArgumentList.Add("-i");
-        info.ArgumentList.Add("desktop");
-        info.ArgumentList.Add("-progress");
-        info.ArgumentList.Add("pipe:1");
-        info.ArgumentList.Add("-stats_period");
-        info.ArgumentList.Add("0.5");
-        info.ArgumentList.Add("-c:v");
-        info.ArgumentList.Add("libx264");
-        info.ArgumentList.Add("-pix_fmt");
-        info.ArgumentList.Add("yuv420p");
-        info.ArgumentList.Add(_originalRecording);
+        foreach (var arg in FfmpegArguments.Capture(_settings.Recording, _originalRecording))
+            info.ArgumentList.Add(arg);
+
         var recorder = Process.Start(info)
             ?? throw new InvalidOperationException("FFmpeg n'a pas pu démarrer.");
         var firstFrame = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -597,8 +745,7 @@ public partial class MainWindow : Window
             recorder.Dispose();
             var details = string.IsNullOrWhiteSpace(error) ? "" : Environment.NewLine + error.Trim();
             throw new InvalidOperationException(
-                $"FFmpeg n'a pas commencé à capturer l'écran.{details}",
-                ex);
+                $"FFmpeg n'a pas commencé à capturer l'écran.{details}", ex);
         }
     }
 
@@ -616,7 +763,6 @@ public partial class MainWindow : Window
                 firstFrame.TrySetResult(true);
             }
         }
-
         if (!firstFrame.Task.IsCompleted)
             firstFrame.TrySetException(new InvalidOperationException("FFmpeg s'est arrêté avant la première image."));
     }
@@ -636,10 +782,7 @@ public partial class MainWindow : Window
         {
             if (!recorder.HasExited)
             {
-                try
-                {
-                    await recorder.StandardInput.WriteLineAsync("q");
-                }
+                try { await recorder.StandardInput.WriteLineAsync("q"); }
                 catch (IOException) when (!recorder.HasExited)
                 {
                     recorder.Kill(entireProcessTree: true);
@@ -653,14 +796,11 @@ public partial class MainWindow : Window
                     if (!recorder.HasExited)
                         recorder.Kill(entireProcessTree: true);
                     await recorder.WaitForExitAsync();
-                    if (progressTask is not null)
-                        await progressTask;
-                    if (errorTask is not null)
-                        await errorTask;
+                    if (progressTask is not null) await progressTask;
+                    if (errorTask is not null) await errorTask;
                     throw new InvalidOperationException("FFmpeg n'a pas finalisé la vidéo dans le délai prévu.");
                 }
             }
-
             if (progressTask is not null)
                 await progressTask;
             var error = errorTask is null ? "" : await errorTask;
@@ -674,40 +814,54 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task ConvertRecordingAsync()
+    private async Task ProcessConversionQueueAsync()
     {
-        if (_originalRecording is null || !File.Exists(_originalRecording))
+        if (!await _conversionLock.WaitAsync(0))
             return;
-        var ffmpeg = FindExecutable("ffmpeg.exe")
-            ?? throw new FileNotFoundException("FFmpeg est introuvable pour la conversion de la vidéo.");
-
-        var converted = Path.Combine(
-            Path.GetDirectoryName(_originalRecording)!,
-            Path.GetFileNameWithoutExtension(_originalRecording) + "_720p30.mp4");
-        var info = new ProcessStartInfo
+        try
         {
-            FileName = ffmpeg,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        info.ArgumentList.Add("-y");
-        info.ArgumentList.Add("-i");
-        info.ArgumentList.Add(_originalRecording);
-        info.ArgumentList.Add("-vf");
-        info.ArgumentList.Add("scale=1280:720,fps=30");
-        info.ArgumentList.Add("-c:v");
-        info.ArgumentList.Add("libx264");
-        info.ArgumentList.Add("-b:v");
-        info.ArgumentList.Add("3500k");
-        info.ArgumentList.Add("-pix_fmt");
-        info.ArgumentList.Add("yuv420p");
-        info.ArgumentList.Add(converted);
-        using var process = Process.Start(info);
-        if (process is null)
-            throw new InvalidOperationException("FFmpeg n'a pas pu démarrer la conversion.");
-        await process.WaitForExitAsync();
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException($"La conversion FFmpeg a échoué avec le code {process.ExitCode}.");
+            while (_conversionQueue.NextQueued() is { } job)
+            {
+                _conversionQueue.Mark(job.RunId, "running");
+                try
+                {
+                    if (!File.Exists(job.InputFile))
+                        throw new FileNotFoundException("Vidéo originale introuvable.", job.InputFile);
+                    var ffmpeg = FindExecutable("ffmpeg.exe")
+                        ?? throw new FileNotFoundException("FFmpeg est introuvable pour la conversion.");
+                    var info = new ProcessStartInfo
+                    {
+                        FileName = ffmpeg,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardError = true
+                    };
+                    foreach (var arg in FfmpegArguments.Convert(job.Settings, job.InputFile, job.OutputFile))
+                        info.ArgumentList.Add(arg);
+                    using var process = Process.Start(info)
+                        ?? throw new InvalidOperationException("FFmpeg n'a pas pu démarrer la conversion.");
+                    var errorTask = process.StandardError.ReadToEndAsync();
+                    await process.WaitForExitAsync();
+                    var error = await errorTask;
+                    if (process.ExitCode != 0)
+                        throw new InvalidOperationException(
+                            $"La conversion FFmpeg a échoué avec le code {process.ExitCode}. {error.Trim()}");
+                    _conversionQueue.Mark(job.RunId, "done");
+                    await Dispatcher.InvokeAsync(() =>
+                        StatusText.Text = $"Conversion terminée · {Path.GetFileName(job.OutputFile)}");
+                }
+                catch (Exception ex)
+                {
+                    _conversionQueue.Mark(job.RunId, "failed", ex.Message);
+                    await Dispatcher.InvokeAsync(() =>
+                        StatusText.Text = "Conversion en échec · voir la file de conversion");
+                }
+            }
+        }
+        finally
+        {
+            _conversionLock.Release();
+        }
     }
 
     private static string? FindExecutable(string fileName)
@@ -726,14 +880,14 @@ public partial class MainWindow : Window
         return null;
     }
 
-    private async Task SendDiscordResultAsync()
+    private async Task SendDiscordResultAsync(RunRecord? record)
     {
-        var config = LoadEventConfig();
-        if (config is null || string.IsNullOrWhiteSpace(config.DiscordWebhook)) return;
+        // Webhook existant uniquement : aucun bot Discord n'est créé ou modifié ici.
+        if (record is null || !Validation.IsDiscordWebhook(_eventConfig.DiscordWebhook)) return;
 
         var payload = new
         {
-            content = $"**Run terminée** — {UsernameBox.Text.Trim()}",
+            content = $"**Run terminée** — {record.Username}",
             embeds = new[]
             {
                 new
@@ -742,10 +896,17 @@ public partial class MainWindow : Window
                     color = 5644958,
                     fields = new[]
                     {
-                        new { name = "Pseudo", value = UsernameBox.Text.Trim(), inline = true },
-                        new { name = "Seed", value = config.Seed, inline = true },
-                        new { name = "Version", value = config.Version, inline = true },
-                        new { name = "Statut", value = "En attente de validation", inline = false }
+                        new { name = "Pseudo", value = record.Username, inline = true },
+                        new { name = "Catégorie", value = record.CategoryName, inline = true },
+                        new { name = "Seed", value = record.Seed, inline = true },
+                        new { name = "Version", value = record.MinecraftVersion, inline = true },
+                        new
+                        {
+                            name = "Temps launcher",
+                            value = record.FinalTime is null ? "—" : RunSession.FormatTime(record.FinalTime.Value),
+                            inline = true
+                        },
+                        new { name = "Statut", value = record.Status.ToString(), inline = false }
                     }
                 }
             }
@@ -754,7 +915,7 @@ public partial class MainWindow : Window
         try
         {
             using var client = new HttpClient();
-            await client.PostAsJsonAsync(config.DiscordWebhook, payload);
+            await client.PostAsJsonAsync(_eventConfig.DiscordWebhook, payload);
         }
         catch
         {
@@ -762,102 +923,38 @@ public partial class MainWindow : Window
         }
     }
 
-    private string? VerifyMods()
+    private void CheckIntegrity()
     {
-        var minecraftDirectory =
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), ".minecraft");
-        var modsDirectory = Path.Combine(minecraftDirectory, "mods");
-        var manifestFile = Path.Combine(_dataDirectory, "mods", "manifest.json");
-
-        if (!Directory.Exists(modsDirectory))
-            return "Le dossier mods de Minecraft est introuvable.";
-        if (!File.Exists(manifestFile))
-            return "manifest.json du pack officiel introuvable.";
-
-        ManifestEntry[] entries;
+        if (!File.Exists(_paths.ManifestFile))
+        {
+            IntegrityText.Text = "Pack officiel à initialiser au premier lancement";
+            StatusText.Text = "Instance isolée prête";
+            return;
+        }
         try
         {
-            entries = JsonSerializer.Deserialize<ManifestEntry[]>(File.ReadAllText(manifestFile)) ?? [];
+            var manifest = ModPack.LoadManifest(_paths.ManifestFile);
+            IntegrityText.Text = $"Pack officiel strict · {manifest.Mods.Count} mod(s)";
+            StatusText.Text = "Instance isolée prête";
         }
         catch
         {
-            return "Le manifeste officiel est illisible.";
-        }
-
-        var officialNames = new HashSet<string>(
-            entries.Select(entry => entry.File),
-            StringComparer.OrdinalIgnoreCase);
-        foreach (var jar in Directory.EnumerateFiles(modsDirectory, "*.jar", SearchOption.AllDirectories))
-        {
-            var name = Path.GetFileName(jar);
-            var entry = entries.FirstOrDefault(item =>
-                item.File.Equals(name, StringComparison.OrdinalIgnoreCase));
-            if (entry is null)
-            {
-                if (name.Equals(TimerModFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (!Sha1(jar).Equals(TimerModSha1, StringComparison.OrdinalIgnoreCase))
-                        return $"Version du chronomètre invalide : {name}";
-                    officialNames.Remove(name);
-                    continue;
-                }
-
-                if (name.Equals(MenuModFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    var source = FindModSource(MenuModFileName, includeDownloads: false);
-                    if (source is null ||
-                        !Sha256(jar).Equals(Sha256(source), StringComparison.OrdinalIgnoreCase))
-                        return $"Mod du launcher manquant ou modifié : {name}";
-                    officialNames.Remove(name);
-                    continue;
-                }
-
-                return $"Mod non autorisé détecté : {name}";
-            }
-            if (!entry.Sha256.Equals(Sha256(jar), StringComparison.OrdinalIgnoreCase))
-                return $"Checksum invalide : {name}";
-            officialNames.Remove(name);
-        }
-
-        if (officialNames.Count > 0)
-            return $"Mod officiel manquant : {officialNames.First()}";
-        return null;
-    }
-
-    private static string Sha256(string path)
-    {
-        using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(stream));
-    }
-
-    private static string Sha1(string path)
-    {
-        using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA1.HashData(stream));
-    }
-
-    private void CheckIntegrity()
-    {
-        var manifestFile = Path.Combine(_dataDirectory, "mods", "manifest.json");
-        if (!File.Exists(manifestFile))
-        {
-            IntegrityText.Text = "Mode solo hors ligne";
-            StatusText.Text = "Minecraft prêt · aucun compte Microsoft requis";
-            return;
-        }
-
-        var error = VerifyMods();
-        if (error is null)
-        {
-            IntegrityText.Text = "Pack officiel vérifié";
-            IntegrityBanner.Background =
-                (System.Windows.Media.Brush)FindResource("AccentBrush");
-        }
-        else
-        {
             IntegrityText.Text = "Pack officiel à vérifier";
-            StatusText.Text = "En attente du pack officiel";
+            StatusText.Text = "Manifeste officiel illisible ou invalide";
         }
+    }
+
+    private void RefreshHistoryText()
+    {
+        if (_history is null) return;
+        var category = _eventConfig.SelectCategory(_settings.SelectedCategoryId);
+        var pb = _history.PersonalBest(category.Id, category.Seed);
+        var count = _history.Records.Count;
+        HistoryText.Text = pb?.FinalTime is null
+            ? count == 0
+                ? "Aucune run enregistrée"
+                : $"{count} run(s) dans l'historique · aucun PB terminé"
+            : $"{count} run(s) · PB {category.Name} : {RunSession.FormatTime(pb.FinalTime.Value)}";
     }
 
     private void SaveProfile()
@@ -867,25 +964,21 @@ public partial class MainWindow : Window
             Username = UsernameBox.Text.Trim(),
             SkinFile = _skinPath is null ? null : "skin.png"
         };
-        File.WriteAllText(_profileFile,
-            JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true }));
+        JsonStore.Save(_paths.ProfileFile, profile);
     }
 
     private void LoadProfile()
     {
-        if (!File.Exists(_profileFile)) return;
         try
         {
-            var profile = JsonSerializer.Deserialize<PlayerProfile>(File.ReadAllText(_profileFile));
+            var profile = JsonStore.Load<PlayerProfile>(_paths.ProfileFile);
             if (profile is null) return;
             if (!string.IsNullOrWhiteSpace(profile.Username))
                 UsernameBox.Text = profile.Username;
-
-            var savedSkin = Path.Combine(_dataDirectory, "skin.png");
-            if (profile.SkinFile == "skin.png" && File.Exists(savedSkin))
+            if (profile.SkinFile == "skin.png" && File.Exists(_paths.SkinFile))
             {
-                _skinPath = savedSkin;
-                ShowSkinPreview(savedSkin);
+                _skinPath = _paths.SkinFile;
+                ShowSkinPreview(_skinPath);
                 SkinStatus.Text = "Skin importé : skin.png";
             }
         }
@@ -897,69 +990,41 @@ public partial class MainWindow : Window
 
     private void SaveEvent()
     {
-        var existing = LoadEventConfig();
-        var config = new EventConfig
-        {
-            Version = VersionValue.Text.Trim(),
-            Seed = SeedValue.Text.Trim(),
-            DiscordWebhook = existing?.DiscordWebhook
-        };
-        File.WriteAllText(_eventFile,
-            JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true }));
+        _eventConfig.Normalized();
+        JsonStore.Save(_paths.EventFile, _eventConfig);
     }
 
     private void LoadEvent()
     {
-        var config = LoadEventConfig();
-        if (config is null)
-        {
-            if (File.Exists(_eventFile))
-            {
-                _eventConfigurationError = true;
-                StatusText.Text = "Configuration d'événement illisible";
-            }
-            return;
-        }
-
-        VersionValue.Text = config.Version;
-        SeedValue.Text = config.Seed;
-    }
-
-    private EventConfig? LoadEventConfig()
-    {
-        if (!File.Exists(_eventFile)) return null;
         try
         {
-            return JsonSerializer.Deserialize<EventConfig>(File.ReadAllText(_eventFile));
+            var config = JsonStore.Load<EventConfig>(_paths.EventFile);
+            if (config is null)
+            {
+                _eventConfig = new EventConfig().Normalized();
+                if (File.Exists(_paths.EventFile))
+                {
+                    _eventConfigurationError = true;
+                    StatusText.Text = "Configuration d'événement illisible";
+                }
+            }
+            else
+            {
+                _eventConfig = config.Normalized();
+            }
         }
         catch
         {
-            return null;
+            _eventConfig = new EventConfig().Normalized();
+            _eventConfigurationError = true;
+            StatusText.Text = "Configuration d'événement illisible";
         }
-    }
 
-    private static string Sanitize(string value)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        return new string(value.Where(c => !invalid.Contains(c)).ToArray());
-    }
-
-    private sealed class PlayerProfile
-    {
-        public string Username { get; set; } = "SpeedRunner";
-        public string? SkinFile { get; set; }
-    }
-
-    private sealed class EventConfig
-    {
-        public string Version { get; set; } = "26.3";
-        public string Seed { get; set; } = EventSeed;
-        public string? DiscordWebhook { get; set; }
-    }
-
-    private sealed class ManifestEntry
-    {
-        public string File { get; set; } = "";
-        public string Sha256 { get; set; } = "";
+        CategoryBox.ItemsSource = _eventConfig.Categories;
+        CategoryBox.DisplayMemberPath = nameof(CategoryDefinition.Name);
+        CategoryBox.SelectedItem = _eventConfig.SelectCategory(_settings.SelectedCategoryId);
+        var category = SelectedCategory();
+        VersionValue.Text = category.MinecraftVersion;
+        SeedValue.Text = category.Seed;
     }
 }

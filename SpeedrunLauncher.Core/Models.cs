@@ -1,0 +1,103 @@
+namespace SpeedrunLauncher.Core;
+
+public sealed class LauncherSettings
+{
+    public int MaximumRamMb { get; set; } = 4096;
+    public int MinimumRamMb { get; set; } = 1024;
+    public string? JavaPath { get; set; }
+    public int ScreenWidth { get; set; } = 1280;
+    public int ScreenHeight { get; set; } = 720;
+    public bool FullScreen { get; set; }
+    public string? InstanceDirectory { get; set; }
+    public string SelectedCategoryId { get; set; } = "any-set-seed";
+    public RecordingSettings Recording { get; set; } = new();
+
+    public LauncherSettings Normalized()
+    {
+        MaximumRamMb = Math.Clamp(MaximumRamMb, 1024, 32768);
+        MinimumRamMb = Math.Clamp(MinimumRamMb, 256, MaximumRamMb);
+        ScreenWidth = Math.Clamp(ScreenWidth, 640, 7680);
+        ScreenHeight = Math.Clamp(ScreenHeight, 360, 4320);
+        JavaPath = string.IsNullOrWhiteSpace(JavaPath) ? null : JavaPath.Trim();
+        InstanceDirectory = string.IsNullOrWhiteSpace(InstanceDirectory) ? null : InstanceDirectory.Trim();
+        SelectedCategoryId = string.IsNullOrWhiteSpace(SelectedCategoryId) ? "any-set-seed" : SelectedCategoryId.Trim();
+        Recording = (Recording ?? new RecordingSettings()).Normalized();
+        return this;
+    }
+}
+
+public sealed class RecordingSettings
+{
+    public int Fps { get; set; } = 60;
+    public string CaptureMode { get; set; } = "desktop"; // desktop | window
+    public string? WindowTitle { get; set; }
+    public string? AudioDevice { get; set; }
+    public int ConvertWidth { get; set; } = 1280;
+    public int ConvertHeight { get; set; } = 720;
+    public int ConvertFps { get; set; } = 30;
+    public int ConvertBitrateKbps { get; set; } = 3500;
+
+    public RecordingSettings Normalized()
+    {
+        Fps = Math.Clamp(Fps, 15, 240);
+        CaptureMode = string.Equals(CaptureMode, "window", StringComparison.OrdinalIgnoreCase) ? "window" : "desktop";
+        WindowTitle = string.IsNullOrWhiteSpace(WindowTitle) ? null : WindowTitle.Trim();
+        AudioDevice = string.IsNullOrWhiteSpace(AudioDevice) ? null : AudioDevice.Trim();
+        ConvertWidth = Math.Clamp(ConvertWidth, 320, 3840);
+        ConvertHeight = Math.Clamp(ConvertHeight, 180, 2160);
+        ConvertFps = Math.Clamp(ConvertFps, 10, 120);
+        ConvertBitrateKbps = Math.Clamp(ConvertBitrateKbps, 500, 30000);
+        return this;
+    }
+}
+
+public sealed class CategoryDefinition
+{
+    public string Id { get; set; } = "any-set-seed";
+    public string Name { get; set; } = "Any% Set Seed";
+    public string Seed { get; set; } = "3970080857894574269";
+    public string MinecraftVersion { get; set; } = "26.3";
+}
+
+public sealed class EventConfig
+{
+    public string Version { get; set; } = "26.3";
+    public string Seed { get; set; } = "3970080857894574269";
+    public string? DiscordWebhook { get; set; }
+    public List<CategoryDefinition> Categories { get; set; } = new();
+
+    public EventConfig Normalized()
+    {
+        Categories ??= new List<CategoryDefinition>();
+        Categories = Categories
+            .Where(c => !string.IsNullOrWhiteSpace(c.Id) && long.TryParse(c.Seed, out _))
+            .GroupBy(c => c.Id.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+        if (Categories.Count == 0)
+        {
+            Categories.Add(new CategoryDefinition
+            {
+                Id = "any-set-seed",
+                Name = "Any% Set Seed",
+                Seed = string.IsNullOrWhiteSpace(Seed) ? "3970080857894574269" : Seed.Trim(),
+                MinecraftVersion = string.IsNullOrWhiteSpace(Version) ? "26.3" : Version.Trim()
+            });
+        }
+        var first = Categories[0];
+        Version = first.MinecraftVersion;
+        Seed = first.Seed;
+        DiscordWebhook = string.IsNullOrWhiteSpace(DiscordWebhook) ? null : DiscordWebhook.Trim();
+        return this;
+    }
+
+    public CategoryDefinition SelectCategory(string? id) =>
+        Normalized().Categories.FirstOrDefault(c => c.Id.Equals(id, StringComparison.OrdinalIgnoreCase))
+        ?? Categories[0];
+}
+
+public sealed class PlayerProfile
+{
+    public string Username { get; set; } = "SpeedRunner";
+    public string? SkinFile { get; set; }
+}

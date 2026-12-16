@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CmlLib.Core" Version="4.1.0" />
+    <ProjectReference Include="..\SpeedrunLauncher.Core\SpeedrunLauncher.Core.csproj" />
   </ItemGroup>
   <ItemGroup Condition="Exists('..\SpeedrunLauncherMod\build\libs\speedrunlauncher-menu-1.0.0.jar')">
     <Content Include="..\SpeedrunLauncherMod\build\libs\speedrunlauncher-menu-1.0.0.jar"
@@ -17,8 +18,8 @@
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
-  <ItemGroup Condition="Exists('$(APPDATA)\.minecraft\mods\timer-for-speedruns-v1.4.4.jar')">
-    <Content Include="$(APPDATA)\.minecraft\mods\timer-for-speedruns-v1.4.4.jar"
+  <ItemGroup Condition="Exists('mods\timer-for-speedruns-v1.4.4.jar')">
+    <Content Include="mods\timer-for-speedruns-v1.4.4.jar"
              Link="mods\timer-for-speedruns-v1.4.4.jar"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />

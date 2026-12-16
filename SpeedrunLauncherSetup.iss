@@ -1,5 +1,5 @@
 #define AppName "Speedrun Launcher"
-#define AppVersion "2.0.0"
+#define AppVersion "2.1.0"
 #define AppPublisher "Speedrun Launcher"
 #define AppExeName "SpeedrunLauncher.exe"
 #define PublishDir "SpeedrunLauncher\bin\Release\net8.0-windows\win-x64\publish-fixed"

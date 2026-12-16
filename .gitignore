@@ -1,4 +1,4 @@
-﻿# Builds
+# Builds
 **/bin/
 **/obj/
 **/build/
@@ -13,6 +13,7 @@ publish/
 *.dll
 *.pdb
 *.jar
+!SpeedrunLauncherMod/gradle/wrapper/gradle-wrapper.jar
 
 # IDE / OS
 .vs/

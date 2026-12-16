@@ -12,6 +12,9 @@ public final class RunLaunchState {
     }
 
     public static boolean requestRun() {
+        if (pendingRun != null) {
+            return false;
+        }
         try {
             RunRequest request = RunRequest.load();
             request.signalRunStarted();
