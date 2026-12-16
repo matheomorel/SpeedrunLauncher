@@ -1,6 +1,10 @@
-# Speedrun Launcher
+# Chrono ISEN
 
-Launcher Windows pour les événements Minecraft Speedrun : instance isolée, pack de mods officiel strict, enregistrement FFmpeg, historique des runs et PB.
+![Logo Chrono ISEN](assets/logo.png)
+
+Launcher Windows de l'événement ISEN Engineering (Minecraft speedrun) : instance isolée, pack de mods officiel strict, enregistrement FFmpeg, historique des runs et PB.
+
+Ancien nom du projet : SpeedrunLauncher. Le nom du dépôt, l'exécutable et le dossier de données `%LOCALAPPDATA%\SpeedrunLauncher` sont inchangés pour garder la continuité des installations existantes.
 
 - Jeu : Minecraft Java Edition 26.3, Fabric Loader 0.20.1
 - Catégorie par défaut : Any% Set Seed, seed `3970080857894574269`
@@ -60,7 +64,7 @@ Ne commitez jamais `event.json` avec un vrai webhook : il est dans `.gitignore`.
 ## Build et tests (développeurs)
 
 ```powershell
-# Mod Fabric (Java 21 requis)
+# Mod Fabric (JVM 25 requise par Fabric Loom 1.20.2 pour builder, compilation en release 21)
 cd SpeedrunLauncherMod
 .\gradlew.bat verifyPureTests
 .\gradlew.bat build
@@ -85,7 +89,7 @@ Installeur Inno Setup : compiler `SpeedrunLauncherSetup.iss` après le publish (
 - `SpeedrunLauncher` : interface WPF (fenêtre, lancement, enregistrement, signaux).
 - `SpeedrunLauncher.Core` : logique testable sans WPF/Minecraft (réglages, catégories, manifeste strict, historique/PB/splits, machine à états de run, arguments FFmpeg, file de conversion, protocole signal v2, skin resource pack).
 - `SpeedrunLauncher.Tests` : tests console autonomes du Core (aucune dépendance de test à télécharger).
-- `SpeedrunLauncherMod` : mod Fabric menu + création de monde + signal v2, Gradle Wrapper 8.14.3 (checksum de distribution épinglé).
+- `SpeedrunLauncherMod` : mod Fabric menu + création de monde + signal v2, Gradle Wrapper 9.9.0 (checksum de distribution épinglé).
 
 ## Limites connues
 

@@ -42,3 +42,7 @@ tasks.register('verifyPureTests', JavaExec) {
     mainClass = 'fr.speedrunlauncher.RunConfigTest'
     dependsOn tasks.named('testClasses')
 }
+
+tasks.named('test') {
+    failOnNoDiscoveredTests = false
+}
