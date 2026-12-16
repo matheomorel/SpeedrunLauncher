@@ -1,7 +1,7 @@
 <Window x:Class="SpeedrunLauncher.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Chrono ISEN" Icon="logo.ico" Height="820" Width="1120"
+        Title="Chrono ISEN" Height="820" Width="1120"
         MinHeight="720" MinWidth="980"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BackgroundBrush}"
