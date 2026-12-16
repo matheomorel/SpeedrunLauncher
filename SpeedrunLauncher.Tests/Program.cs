@@ -111,8 +111,10 @@ try
     Check("config mod v2", config.Contains("signal-version=2") && config.Contains("world-name=Speedrun-test"));
 
     // FFmpeg args / file de conversion
-    var capture = FfmpegArguments.Capture(new RecordingSettings { Fps = 60 }, "out.mp4");
-    Check("capture desktop 60fps", capture.Contains("desktop") && capture.Contains("60"));
+    var capture = FfmpegArguments.Capture(
+        new RecordingSettings { Fps = 60, CaptureMode = "desktop" }, "out.mp4");
+    Check("capture desktop explicite 60fps", capture.Contains("desktop") && capture.Contains("60"));
+    Check("capture par défaut = fenêtre", new RecordingSettings().CaptureMode == "window");
     var windowCapture = FfmpegArguments.Capture(
         new RecordingSettings { CaptureMode = "window", WindowTitle = "Minecraft", AudioDevice = "Micro" }, "out.mp4");
     Check("capture fenêtre + audio", windowCapture.Contains("title=Minecraft") && windowCapture.Contains("audio=Micro"));
@@ -144,6 +146,171 @@ try
     }
     Check("skin pack activé dans options.txt",
         File.ReadAllText(Path.Combine(instance, "options.txt")).Contains("speedrunlauncher-skin.zip"));
+
+    // Capture fenêtre Minecraft uniquement
+    var exactTitle = "Minecraft 26.3 = \"run\" ";
+    var exactCapture = FfmpegArguments.CaptureWindow(new RecordingSettings { Fps = 60 }, exactTitle, "out.mp4");
+    Check("capture fenêtre titre exact conservé (espaces, =, guillemets)",
+        exactCapture.Contains("title=" + exactTitle) && !exactCapture.Contains("desktop"));
+    Throws("capture fenêtre sans titre = erreur, pas de bureau",
+        () => FfmpegArguments.CaptureWindow(new RecordingSettings(), (string?)null, "out.mp4"));
+    Throws("capture mode window sans titre = erreur, pas de bureau",
+        () => FfmpegArguments.Capture(new RecordingSettings { CaptureMode = "window" }, "out.mp4"));
+    Throws("titre avec caractère de contrôle refusé",
+        () => FfmpegArguments.GdigrabWindowInput("Minecraft\n26.3"));
+    var candidates = new List<WindowCandidate>
+    {
+        new("Chrono ISEN", 111),
+        new("Minecraft 26.3", 222), // autre Minecraft déjà ouvert
+        new("Fenêtre de démarrage", 333),
+        new("Minecraft 26.3", 333)
+    };
+    Check("sélection fenêtre par PID du jeu lancé",
+        MinecraftWindowSelection.SelectOrThrow(candidates, 333).Title == "Minecraft 26.3");
+    Check("sélection sans fenêtre du PID = null",
+        MinecraftWindowSelection.TrySelect(candidates, 999) is null);
+    Throws("sélection introuvable = erreur claire",
+        () => MinecraftWindowSelection.SelectOrThrow(candidates, 999));
+    Check("erreur FFmpeg fenêtre introuvable détectée",
+        FfmpegArguments.IsWindowNotFoundError("[gdigrab] Can't find window 'Minecraft 26.3', aborting."));
+    Check("erreur FFmpeg autre non confondue",
+        !FfmpegArguments.IsWindowNotFoundError("Conversion failed!"));
+
+    // Suppression de l'original après conversion vérifiée
+    var runsDir = Path.Combine(root, "runs-cleanup");
+    Directory.CreateDirectory(runsDir);
+    RunRecord MakeRecord(string name, bool withConverted, long convertedSize = 10)
+    {
+        var original = Path.Combine(runsDir, name + ".mp4");
+        File.WriteAllText(original, "original-non-compresse");
+        string? converted = null;
+        if (withConverted)
+        {
+            converted = Path.Combine(runsDir, name + "_720p30.mp4");
+            File.WriteAllBytes(converted, new byte[convertedSize]);
+        }
+        return new RunRecord
+        {
+            Username = "Test", Status = RunStatus.Finished,
+            OriginalRecording = original, ConvertedRecording = converted
+        };
+    }
+
+    var doneRecord = MakeRecord("done", withConverted: true);
+    var doneOriginal = doneRecord.OriginalRecording!;
+    var doneResult = OriginalRecordingCleanup.TryDeleteOriginalAfterConversion(doneRecord);
+    Check("original supprimé après conversion vérifiée",
+        doneResult.Outcome == OriginalCleanupOutcome.Deleted && !File.Exists(doneOriginal) &&
+        File.Exists(doneRecord.ConvertedRecording));
+    Check("historique marqué original supprimé",
+        doneRecord.OriginalRecording is null && doneRecord.OriginalRecordingDeleted &&
+        doneRecord.OriginalRecordingDeletedAt is not null);
+    Check("seconde suppression = déjà supprimé",
+        OriginalRecordingCleanup.TryDeleteOriginalAfterConversion(doneRecord).Outcome ==
+        OriginalCleanupOutcome.AlreadyDeleted);
+
+    var noConversion = MakeRecord("noconv", withConverted: false);
+    Check("sans conversion, original conservé",
+        OriginalRecordingCleanup.TryDeleteOriginalAfterConversion(noConversion).Outcome ==
+        OriginalCleanupOutcome.NotConverted && File.Exists(noConversion.OriginalRecording));
+
+    var emptyConverted = MakeRecord("empty", withConverted: true, convertedSize: 0);
+    Check("converti vide, original conservé",
+        OriginalRecordingCleanup.TryDeleteOriginalAfterConversion(emptyConverted).Outcome ==
+        OriginalCleanupOutcome.ConvertedMissingOrEmpty && File.Exists(emptyConverted.OriginalRecording));
+
+    var failedRecord = MakeRecord("failed", withConverted: true);
+    failedRecord.Status = RunStatus.ConversionFailed;
+    Check("conversion en échec, original conservé",
+        OriginalRecordingCleanup.TryDeleteOriginalAfterConversion(failedRecord).Outcome ==
+        OriginalCleanupOutcome.ConversionNotFinished && File.Exists(failedRecord.OriginalRecording));
+
+    var sameFile = MakeRecord("same", withConverted: true);
+    sameFile.ConvertedRecording = sameFile.OriginalRecording;
+    Check("original = converti, suppression refusée",
+        OriginalRecordingCleanup.TryDeleteOriginalAfterConversion(sameFile).Outcome ==
+        OriginalCleanupOutcome.SameFileAsConverted && File.Exists(sameFile.OriginalRecording));
+
+    // Balayage de l'existant : déjà converti + original encore présent,
+    // bloqué si un job queued/failed existe pour la run.
+    var sweepHistory = new RunHistoryStore(Path.Combine(root, "history-sweep.json"));
+    var alreadyConverted = MakeRecord("already", withConverted: true);
+    var blockedByJob = MakeRecord("blocked", withConverted: true);
+    sweepHistory.Add(alreadyConverted);
+    sweepHistory.Add(blockedByJob);
+    var sweepResults = sweepHistory.CleanupConvertedOriginals(
+    [
+        new ConversionJob { RunId = alreadyConverted.Id, Status = "done" },
+        new ConversionJob { RunId = blockedByJob.Id, Status = "failed" }
+    ]);
+    Check("balayage supprime l'original déjà converti",
+        sweepResults.Any(r => r.RunId == alreadyConverted.Id && r.Outcome == OriginalCleanupOutcome.Deleted));
+    Check("balayage bloqué par job en échec",
+        File.Exists(blockedByJob.OriginalRecording) && !blockedByJob.OriginalRecordingDeleted);
+    var reloadedHistory = new RunHistoryStore(Path.Combine(root, "history-sweep.json"));
+    Check("balayage persisté dans history.json",
+        reloadedHistory.Records.Single(r => r.Id == alreadyConverted.Id).OriginalRecordingDeleted);
+
+    // Pack chiffré .pack
+    var packSource = Path.Combine(root, "pack-source");
+    Directory.CreateDirectory(packSource);
+    File.WriteAllText(Path.Combine(packSource, "menu.jar"), "JAR-EN-CLAIR-MENU-0123456789");
+    File.WriteAllText(Path.Combine(packSource, "timer.jar"), "JAR-EN-CLAIR-TIMER-0123456789");
+    var packKey = PackKey.Generate();
+    var packFile = Path.Combine(root, "mods.pack");
+    var packManifest = EncryptedModPack.Create(
+        packFile, packSource, ["menu.jar", "timer.jar"], "26.3", "0.20.1", packKey);
+    Check("pack chiffré créé avec manifeste", File.Exists(packFile) && packManifest.Mods.Count == 2);
+    var packBytes = File.ReadAllBytes(packFile);
+    Check("aucun jar en clair dans le .pack",
+        !System.Text.Encoding.ASCII.GetString(packBytes).Contains("JAR-EN-CLAIR"));
+    Check("en-tête pack sans nom de jar",
+        EncryptedModPack.InspectHeader(packFile).Cipher == "AES-256-GCM" &&
+        !File.ReadAllText(packFile).Contains("menu.jar"));
+    Check("vérification pack sans écriture",
+        EncryptedModPack.Verify(packFile, packKey).Mods.Count == 2);
+
+    var encryptedInstanceMods = Path.Combine(root, "encrypted-instance", "mods");
+    Directory.CreateDirectory(encryptedInstanceMods);
+    File.WriteAllText(Path.Combine(encryptedInstanceMods, "evil.jar"), "evil");
+    var installedManifest = EncryptedModPack.InstallToInstance(packFile, packKey, encryptedInstanceMods);
+    Check("dépaquetage vers instance + jar étranger retiré",
+        File.ReadAllText(Path.Combine(encryptedInstanceMods, "menu.jar")).Contains("JAR-EN-CLAIR-MENU") &&
+        !File.Exists(Path.Combine(encryptedInstanceMods, "evil.jar")));
+    Check("nettoyage jars après session",
+        EncryptedModPack.CleanupInstanceMods(encryptedInstanceMods, installedManifest) == 2 &&
+        !Directory.EnumerateFiles(encryptedInstanceMods, "*.jar").Any());
+
+    File.WriteAllText(Path.Combine(encryptedInstanceMods, "leftover.jar"), "reste de crash");
+    Throws("mauvaise clé refusée", () =>
+        EncryptedModPack.InstallToInstance(packFile, PackKey.Generate(), encryptedInstanceMods));
+    Check("mauvaise clé : instance inchangée, aucun jar partiel",
+        File.Exists(Path.Combine(encryptedInstanceMods, "leftover.jar")) &&
+        !File.Exists(Path.Combine(encryptedInstanceMods, "menu.jar")));
+    Check("nettoyage complet sans manifeste (reste de crash)",
+        EncryptedModPack.CleanupInstanceMods(encryptedInstanceMods) == 1);
+
+    var tamperedFile = Path.Combine(root, "tampered.pack");
+    var tampered = File.ReadAllBytes(packFile);
+    tampered[^1] ^= 0xFF;
+    File.WriteAllBytes(tamperedFile, tampered);
+    Throws("pack altéré refusé (GCM)", () => EncryptedModPack.Verify(tamperedFile, packKey));
+    Throws("clé de mauvaise longueur refusée",
+        () => EncryptedModPack.Verify(packFile, new byte[16]));
+
+    var passphrasePack = Path.Combine(root, "passphrase.pack");
+    EncryptedModPack.CreateWithPassphrase(
+        passphrasePack, packSource, ["menu.jar", "timer.jar"], "26.3", "0.20.1",
+        "phrase-evenement-test", iterations: 100_000);
+    Check("pack phrase secrète : en-tête PBKDF2",
+        EncryptedModPack.InspectHeader(passphrasePack).Kdf == "PBKDF2-SHA256");
+    Check("pack phrase secrète : dépaquetage",
+        EncryptedModPack.InstallToInstanceWithPassphrase(
+            passphrasePack, "phrase-evenement-test", encryptedInstanceMods).Mods.Count == 2 &&
+        File.Exists(Path.Combine(encryptedInstanceMods, "timer.jar")));
+    Throws("mauvaise phrase secrète refusée", () =>
+        EncryptedModPack.VerifyWithPassphrase(passphrasePack, "mauvaise-phrase"));
+    EncryptedModPack.CleanupInstanceMods(encryptedInstanceMods);
 
     Console.WriteLine($"\n{passed} tests réussis, {failures.Count} échec(s).");
     return failures.Count == 0 ? 0 : 1;

@@ -24,6 +24,24 @@ TCP loopback vers le launcher. Ligne 1 : token. Ligne 2 (v2) : `event=start|fini
 
 La détection automatique de fin/abandon en jeu n'est pas branchée tant que les événements Minecraft 26.3 ne sont pas vérifiés en compilation ; le protocole transporte déjà ces événements.
 
+## Timer en jeu et menu pause
+
+Le mod tiers `timer-for-speedruns-v1.4.4.jar` est un datapack de fonctions
+scoreboard/title : sans Fabric API (il recommande `fabric-api-base`, absent du
+pack), le Resource Loader qui enregistre les datapacks groupés des mods n'est
+pas là, donc ses fonctions ne sont jamais chargées et rien ne s'affiche. Le
+jar reste dans le pack, mais l'affichage est assuré par un chronomètre HUD
+intégré à ce mod (`RunTimer` + `HudTimerMixin`) : monochrome, coin supérieur
+gauche, format `HH:MM:SS`, armé au clic « Lancer la run », démarré à la
+première frame dans le monde (la génération ne compte pas), temps mural
+(continue pendant la pause), arrêté et réinitialisé au retour au menu titre.
+
+Pendant une run, le bouton « World Options... » du menu pause Échap
+(`PauseScreen.createPauseMenu`, champ `WORLD_OPTIONS`) est retiré
+(`PauseScreenMixin`) pour empêcher de changer difficulté, mode de jeu ou
+commandes en pleine run ; les autres boutons sont inchangés, et hors run le
+menu pause est celui de vanilla.
+
 ## Build
 
 ```powershell
@@ -31,4 +49,4 @@ La détection automatique de fin/abandon en jeu n'est pas branchée tant que les
 .\gradlew.bat build
 ```
 
-Gradle Wrapper 8.14.3, checksum de distribution épinglé dans `gradle/wrapper/gradle-wrapper.properties`. Les mixins sont sensibles aux changements de mappings : version Minecraft exacte requise.
+Gradle Wrapper 9.9.0, checksum de distribution épinglé dans `gradle/wrapper/gradle-wrapper.properties`. JVM 25 requise pour builder (Loom 1.20.2), compilation en release 21. Les mixins sont sensibles aux changements de mappings : version Minecraft exacte requise.

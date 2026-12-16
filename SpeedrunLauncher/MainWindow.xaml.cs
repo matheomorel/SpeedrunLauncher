@@ -4,6 +4,7 @@ using CmlLib.Core.Auth;
 using CmlLib.Core.ModLoaders.FabricMC;
 using CmlLib.Core.ProcessBuilder;
 using SpeedrunLauncher.Core;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -11,10 +12,13 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace SpeedrunLauncher;
@@ -60,6 +64,11 @@ public partial class MainWindow : Window
     private bool _gameSessionActive;
     private bool _launchInProgress;
     private bool _eventConfigurationError;
+    private byte[]? _packKey;
+    private ModManifest? _packManifest;
+    private bool _instanceModsInstalled;
+    // Entropie DPAPI (pas un secret) : lie le blob pack-key.dpapi à cet usage.
+    private static readonly byte[] PackKeyEntropy = Encoding.UTF8.GetBytes("ChronoISEN.PackKey.v1");
 
     public MainWindow()
     {
@@ -71,10 +80,18 @@ public partial class MainWindow : Window
         _history = new RunHistoryStore(_paths.HistoryFile);
         _conversionQueue = new ConversionQueue(Path.Combine(_dataDirectory, "conversion-queue.json"));
         var recovered = _history.RecoverInterruptedRuns();
+        // Balayages de démarrage : jars en clair restés dans l'instance après un
+        // crash ou une fermeture brutale, et originaux déjà convertis dont la
+        // suppression avait échoué (les jobs queued/running/failed protègent
+        // leur original, voir OriginalRecordingCleanup).
+        TryCleanupInstanceMods(allJars: true);
+        try { _history.CleanupConvertedOriginals(_conversionQueue.Jobs); }
+        catch { /* nouvel essai après le traitement de la file de conversion */ }
         LoadProfile();
         LoadEvent();
         ApplySettingsToUi();
         RefreshHistoryText();
+        RefreshAttempts();
         CheckIntegrity();
         if (recovered > 0)
             StatusText.Text = $"{recovered} run(s) interrompue(s) récupérée(s) dans l'historique";
@@ -254,7 +271,8 @@ public partial class MainWindow : Window
             SaveProfile();
             SaveEvent();
             _paths.EnsureCreated();
-            EnsureOfficialPack();
+            _packManifest = EnsureOfficialPack();
+            CheckIntegrity();
 
             StatusText.Text = $"Préparation de Minecraft {version} dans l'instance isolée...";
             var minecraftPath = new MinecraftPath(_paths.InstanceDirectory);
@@ -273,7 +291,11 @@ public partial class MainWindow : Window
             StatusText.Text = "Installation des dépendances Fabric...";
             await minecraftLauncher.InstallAsync(installedProfileId);
 
-            ModPack.InstallAndVerifyStrict(_paths.PackDirectory, _paths.ManifestFile, _paths.InstanceModsDirectory);
+            // Jars déchiffrés uniquement dans l'instance, juste avant le lancement ;
+            // retirés à la fin du processus Minecraft (voir MonitorMinecraftProcessAsync).
+            _instanceModsInstalled = true; // avant : nettoyer aussi un échec partiel
+            _packManifest = EncryptedModPack.InstallToInstance(
+                _paths.EncryptedPackFile, LoadOrCreatePackKey(), _paths.InstanceModsDirectory);
             if (_skinPath is not null && File.Exists(_skinPath))
                 SkinResourcePack.Install(_skinPath, _paths.InstanceDirectory);
 
@@ -319,6 +341,11 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            // Échec après installation des jars en clair : les retirer si le jeu
+            // ne tourne pas (sinon ils partiront à la fin du processus).
+            if (_instanceModsInstalled &&
+                (_minecraftProcess is null || SafeHasExited(_minecraftProcess)))
+                TryCleanupInstanceMods();
             StopRunSignalListener();
             StatusText.Text = "Échec du lancement de Minecraft";
             MessageBox.Show(
@@ -357,61 +384,285 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Pack officiel strict : si aucun manifeste n'existe encore, il est créé une fois
-    /// à partir des mods fournis avec le launcher. Ensuite, seul le manifeste fait foi :
-    /// tout jar absent, modifié ou supplémentaire dans l'instance bloque le lancement.
+    /// Pack officiel chiffré : aucun jar en clair n'est livré ni conservé dans le
+    /// dossier de données. Si mods.pack existe, il est vérifié intégralement avec
+    /// la clé locale (générée une fois, protégée par DPAPI CurrentUser dans
+    /// pack-key.dpapi). Sinon, au premier lancement, le pack est créé depuis les
+    /// jars sources trouvés (ancien pack clair en migration, bundle mods/,
+    /// build/libs du mod en dev, timer dans Téléchargements avec SHA-1 vérifié),
+    /// puis les jars en clair du dossier pack et du dossier publié mods/ sont
+    /// supprimés. Un mods.pack pré-généré livré à côté de l'exécutable n'est
+    /// copié que s'il se déchiffre avec la clé locale : la clé DPAPI étant propre
+    /// à l'utilisateur Windows qui l'a générée, un pack créé sur un autre poste
+    /// ne s'ouvre pas ici (limite de distribution, message explicite).
     /// </summary>
-    private void EnsureOfficialPack()
+    private ModManifest EnsureOfficialPack()
     {
         Directory.CreateDirectory(_paths.PackDirectory);
-        if (!File.Exists(_paths.ManifestFile))
+        string? bundledPackProblem = null;
+
+        if (!File.Exists(_paths.EncryptedPackFile))
         {
-            foreach (var fileName in new[] { MenuModFileName, TimerModFileName })
+            var bundled = FindBundledPack();
+            if (bundled is not null)
             {
-                var destination = Path.Combine(_paths.PackDirectory, fileName);
-                if (File.Exists(destination)) continue;
-                var source = FindModSource(fileName, includeDownloads: fileName == TimerModFileName)
-                    ?? throw new FileNotFoundException(
-                        fileName == TimerModFileName
-                            ? $"Mod de chronomètre manquant. Placez {TimerModFileName} dans Téléchargements ou dans le pack officiel."
-                            : "Le mod du launcher n'est pas inclus. Recompilez SpeedrunLauncherMod et publiez le launcher avec son dossier mods.");
-                File.Copy(source, destination, overwrite: false);
+                var existingKey = TryLoadPackKey();
+                if (existingKey is null)
+                {
+                    bundledPackProblem =
+                        "un mods.pack pré-généré est livré avec le launcher, mais aucune clé locale " +
+                        "n'existe sur ce poste pour le déchiffrer (la clé DPAPI est propre à " +
+                        "l'utilisateur Windows qui l'a générée)";
+                }
+                else
+                {
+                    try
+                    {
+                        var bundledManifest = EncryptedModPack.Verify(bundled, existingKey);
+                        File.Copy(bundled, _paths.EncryptedPackFile, overwrite: false);
+                        _packManifest = bundledManifest;
+                        DeleteClearPackJars(bundledManifest);
+                        return bundledManifest;
+                    }
+                    catch (Exception ex) when (ex is EncryptedPackException or IOException)
+                    {
+                        bundledPackProblem =
+                            $"le mods.pack livré avec le launcher est illisible avec la clé locale ({ex.Message})";
+                    }
+                }
             }
-            var timerPath = Path.Combine(_paths.PackDirectory, TimerModFileName);
-            if (!Hashing.Sha1(timerPath).Equals(TimerModSha1, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Le fichier {TimerModFileName} n'est pas la version 1.4.4 attendue.");
-            var manifest = ModPack.CreateManifestFromPackDirectory(
-                _paths.PackDirectory, MinecraftVersion, FabricLoaderVersion,
-                [MenuModFileName, TimerModFileName]);
-            ModPack.SaveManifest(_paths.ManifestFile, manifest);
-            return;
         }
 
-        // Manifeste existant : on peut recopier un fichier du pack depuis le bundle
-        // uniquement s'il correspond exactement au hash du manifeste.
-        var existing = ModPack.LoadManifest(_paths.ManifestFile);
-        foreach (var entry in existing.Mods)
+        if (File.Exists(_paths.EncryptedPackFile))
         {
-            var destination = Path.Combine(_paths.PackDirectory, entry.File);
-            if (File.Exists(destination)) continue;
-            var source = FindModSource(entry.File, includeDownloads: false);
-            if (source is not null &&
-                Hashing.Sha256(source).Equals(entry.Sha256, StringComparison.OrdinalIgnoreCase))
-                File.Copy(source, destination, overwrite: false);
+            var packKey = TryLoadPackKey()
+                ?? throw new InvalidOperationException(
+                    "Pack chiffré présent mais clé locale absente (pack-key.dpapi) : impossible de le " +
+                    "déchiffrer sur ce poste. La clé est générée une fois puis protégée par DPAPI pour " +
+                    "l'utilisateur Windows courant ; un pack pré-généré ailleurs exige la même clé (ou " +
+                    "une phrase secrète d'événement). Supprimez mods.pack pour régénérer un pack local " +
+                    "depuis les jars sources, si vous les avez.");
+            ModManifest manifest;
+            try
+            {
+                manifest = EncryptedModPack.Verify(_paths.EncryptedPackFile, packKey);
+            }
+            catch (EncryptedPackException ex)
+            {
+                throw new InvalidOperationException(
+                    "Pack chiffré illisible avec la clé locale : pack altéré ou clé ne correspondant " +
+                    "pas au pack (par exemple pack pré-généré sur un autre poste). " + ex.Message, ex);
+            }
+            _packManifest = manifest;
+            DeleteClearPackJars(manifest);
+            return manifest;
+        }
+
+        // Premier lancement : créer le pack chiffré depuis les jars sources.
+        var menuSource = ModSourceCandidates(MenuModFileName, includeDownloads: false).FirstOrDefault();
+        var timerCandidates = ModSourceCandidates(TimerModFileName, includeDownloads: true);
+        var timerSource = timerCandidates.FirstOrDefault(source =>
+            Hashing.Sha1(source).Equals(TimerModSha1, StringComparison.OrdinalIgnoreCase));
+        if (menuSource is null || timerSource is null)
+        {
+            var missing = new List<string>();
+            if (menuSource is null)
+                missing.Add($"{MenuModFileName} (mod du launcher : compilez SpeedrunLauncherMod, " +
+                            "build/libs, ou déposez le jar dans le dossier mods du pack)");
+            if (timerSource is null)
+                missing.Add(timerCandidates.Count > 0
+                    ? $"{TimerModFileName} présent mais SHA-1 différent de la version 1.4.4 attendue ({TimerModSha1})"
+                    : $"{TimerModFileName} (placez la version 1.4.4 dans Téléchargements)");
+            throw new FileNotFoundException(
+                "Impossible de créer le pack chiffré au premier lancement, jar(s) source manquant(s) : " +
+                string.Join(" ; ", missing) + "." +
+                (bundledPackProblem is null ? "" : $" De plus, {bundledPackProblem}.") +
+                " Aucun jar en clair n'est livré avec le launcher : sans pack déchiffrable ni jars " +
+                "sources, le lancement est bloqué.");
+        }
+
+        // Migration d'un ancien pack clair : si un manifeste clair existe, les
+        // jars sources doivent lui correspondre exactement avant d'être packés.
+        ModManifest? clearManifest = null;
+        if (File.Exists(_paths.ManifestFile))
+        {
+            try { clearManifest = ModPack.LoadManifest(_paths.ManifestFile); }
+            catch { clearManifest = null; }
+        }
+
+        var key = LoadOrCreatePackKey();
+        var staging = Path.Combine(_dataDirectory, "pack-staging-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(staging);
+            File.Copy(menuSource, Path.Combine(staging, MenuModFileName));
+            File.Copy(timerSource, Path.Combine(staging, TimerModFileName));
+            if (!Hashing.Sha1(Path.Combine(staging, TimerModFileName))
+                    .Equals(TimerModSha1, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Le fichier {TimerModFileName} n'est pas la version 1.4.4 attendue.");
+            if (clearManifest is not null)
+            {
+                foreach (var entry in clearManifest.Mods.Where(entry =>
+                             entry.File.Equals(MenuModFileName, StringComparison.OrdinalIgnoreCase) ||
+                             entry.File.Equals(TimerModFileName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (!Hashing.Sha256(Path.Combine(staging, entry.File))
+                            .Equals(entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException(
+                            $"Jar source différent du manifeste clair existant : {entry.File}. Pack non créé.");
+                }
+            }
+            EncryptedModPack.Create(
+                _paths.EncryptedPackFile, staging,
+                new[] { MenuModFileName, TimerModFileName },
+                MinecraftVersion, FabricLoaderVersion, key);
+            var verified = EncryptedModPack.Verify(_paths.EncryptedPackFile, key);
+            _packManifest = verified;
+            DeleteClearPackJars(verified);
+            return verified;
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            }
+            catch { /* dossier temporaire, best-effort */ }
         }
     }
 
-    private static string? FindModSource(string fileName, bool includeDownloads)
+    private static string? FindBundledPack() => new[]
+    {
+        Path.Combine(AppContext.BaseDirectory, EncryptedModPack.PackFileName),
+        Path.Combine(AppContext.BaseDirectory, "mods", EncryptedModPack.PackFileName)
+    }.FirstOrDefault(File.Exists);
+
+    /// <summary>
+    /// Supprime les jars en clair du dossier pack et du dossier publié mods/
+    /// (uniquement ceux présents dans le pack chiffré vérifié), ainsi que
+    /// l'ancien manifeste clair : le manifeste vit désormais dans le pack.
+    /// Best-effort : un dossier publié en lecture seule ne bloque pas le lancement.
+    /// </summary>
+    private void DeleteClearPackJars(ModManifest manifest)
+    {
+        foreach (var entry in manifest.Mods)
+        {
+            foreach (var path in new[]
+                     {
+                         Path.Combine(_paths.PackDirectory, entry.File),
+                         Path.Combine(AppContext.BaseDirectory, "mods", entry.File)
+                     })
+            {
+                try
+                {
+                    if (File.Exists(path)) File.Delete(path);
+                }
+                catch { /* lecture seule ou verrouillé : le pack chiffré fait foi */ }
+            }
+        }
+        try
+        {
+            if (File.Exists(_paths.ManifestFile)) File.Delete(_paths.ManifestFile);
+        }
+        catch { /* best-effort */ }
+    }
+
+    /// <summary>Clé AES du pack déprotégée, ou null si elle n'a jamais été générée sur ce poste.</summary>
+    private byte[]? TryLoadPackKey()
+    {
+        if (_packKey is not null) return _packKey;
+        if (!File.Exists(_paths.ProtectedPackKeyFile)) return null;
+        byte[] key;
+        try
+        {
+            key = ProtectedData.Unprotect(
+                File.ReadAllBytes(_paths.ProtectedPackKeyFile),
+                PackKeyEntropy, DataProtectionScope.CurrentUser);
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException)
+        {
+            throw new InvalidOperationException(
+                "Clé du pack illisible : fichier pack-key.dpapi altéré ou créé par un autre " +
+                "utilisateur Windows (DPAPI CurrentUser). Supprimez-le avec mods.pack pour " +
+                "régénérer un pack local depuis les jars sources.", ex);
+        }
+        if (key.Length != PackKey.KeyLengthBytes)
+            throw new InvalidOperationException(
+                "Clé du pack invalide dans pack-key.dpapi. Supprimez-le avec mods.pack pour " +
+                "régénérer un pack local depuis les jars sources.");
+        _packKey = key;
+        return key;
+    }
+
+    /// <summary>
+    /// Clé AES du pack : générée une seule fois, stockée uniquement protégée par
+    /// DPAPI CurrentUser dans pack-key.dpapi, jamais en clair sur disque.
+    /// </summary>
+    private byte[] LoadOrCreatePackKey()
+    {
+        if (TryLoadPackKey() is { } existing) return existing;
+        var key = PackKey.Generate();
+        var blob = ProtectedData.Protect(key, PackKeyEntropy, DataProtectionScope.CurrentUser);
+        Directory.CreateDirectory(Path.GetDirectoryName(_paths.ProtectedPackKeyFile)!);
+        var temp = _paths.ProtectedPackKeyFile + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllBytes(temp, blob);
+            File.Move(temp, _paths.ProtectedPackKeyFile, overwrite: false);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+            catch { /* best-effort */ }
+        }
+        _packKey = key;
+        return key;
+    }
+
+    /// <summary>
+    /// Retire les jars en clair de l'instance (fin du processus Minecraft, échec
+    /// de lancement après installation, fermeture du launcher, balayage au
+    /// démarrage). Best-effort : un échec sera retenté au prochain démarrage.
+    /// </summary>
+    private void TryCleanupInstanceMods(bool allJars = false)
+    {
+        try
+        {
+            EncryptedModPack.CleanupInstanceMods(
+                _paths.InstanceModsDirectory, allJars ? null : _packManifest);
+            _instanceModsInstalled = false;
+        }
+        catch { /* jar verrouillé ou instance absente : balayage au démarrage */ }
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        // Fermeture du launcher : ne pas laisser de jars en clair dans l'instance,
+        // sauf si le jeu tourne encore (ils partiront à la fin de son processus).
+        if (!_gameSessionActive && _minecraftProcess is null)
+            TryCleanupInstanceMods(allJars: _packManifest is null);
+        base.OnClosing(e);
+    }
+
+    private List<string> ModSourceCandidates(string fileName, bool includeDownloads)
     {
         var candidates = new List<string>
         {
+            // Migration : ancien pack clair déjà déposé dans le dossier de données.
+            Path.Combine(_paths.PackDirectory, fileName),
+            // Ancien bundle publié / jar déposé à côté de l'exécutable.
             Path.Combine(AppContext.BaseDirectory, "mods", fileName),
             Path.Combine(AppContext.BaseDirectory, fileName),
+            // Dev : sortie Gradle du mod et jar déposé à côté du projet WPF.
             Path.GetFullPath(Path.Combine(
-                AppContext.BaseDirectory, "..", "..", "..", "..", "SpeedrunLauncherMod", "build", "libs", fileName)),
-            Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "SpeedrunLauncher", "mods", fileName)
+                AppContext.BaseDirectory, "..", "..", "..", "..",
+                "SpeedrunLauncherMod", "build", "libs", fileName)),
+            Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "..",
+                "SpeedrunLauncher", "mods", fileName))
         };
         if (includeDownloads)
         {
@@ -419,7 +670,8 @@ public partial class MainWindow : Window
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 "Downloads", fileName));
         }
-        return candidates.FirstOrDefault(File.Exists);
+        return candidates.Where(File.Exists)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     private void PrepareRunSignal(string seed, CategoryDefinition category)
@@ -564,6 +816,7 @@ public partial class MainWindow : Window
             AbandonButton.Visibility = Visibility.Visible;
             SplitButton.Visibility = Visibility.Visible;
             StatusText.Text = "Run lancée · enregistrement actif";
+            RefreshAttempts();
             return true;
         }
         catch (Exception ex)
@@ -575,6 +828,7 @@ public partial class MainWindow : Window
                 _history.Update(_session.Record);
                 _session = null;
             }
+            RefreshAttempts();
             StatusText.Text = "Run non démarrée · enregistrement indisponible";
             MessageBox.Show(
                 $"La run n'a pas été démarrée, car l'enregistrement n'a pas pu commencer.\n\n{ex.Message}",
@@ -605,6 +859,8 @@ public partial class MainWindow : Window
 
             _minecraftProcess = null;
             _gameSessionActive = false;
+            // Fin du processus Minecraft : les jars en clair quittent l'instance.
+            TryCleanupInstanceMods();
             _minecraftStandardOutputCapture = null;
             _minecraftStandardErrorCapture = null;
             LaunchButton.IsEnabled = !_runActive && !_launchInProgress;
@@ -667,6 +923,7 @@ public partial class MainWindow : Window
                 ? "Run terminée · aucune vidéo n'a été enregistrée"
                 : "Run terminée · conversion en file";
             RefreshHistoryText();
+            RefreshAttempts();
             _ = ProcessConversionQueueAsync();
             await SendDiscordResultAsync(record);
         }
@@ -688,6 +945,7 @@ public partial class MainWindow : Window
         {
             _session = null;
             LaunchButton.IsEnabled = !_gameSessionActive && !_launchInProgress;
+            RefreshAttempts();
         }
     }
 
@@ -705,6 +963,14 @@ public partial class MainWindow : Window
             ?? throw new FileNotFoundException(
                 "FFmpeg est introuvable. Installez ffmpeg.exe dans %LOCALAPPDATA%\\SpeedrunLauncher ou ajoutez-le au PATH.");
 
+        // Capture de la fenêtre Minecraft uniquement : fenêtre du processus de
+        // jeu lancé, jamais le bureau entier. Introuvable = erreur claire.
+        var minecraftProcess = _minecraftProcess
+            ?? throw new WindowCaptureException(
+                "Processus Minecraft introuvable : l'enregistrement ne démarre pas. " +
+                "Aucun enregistrement du bureau entier n'a été fait.");
+        var window = await WaitForMinecraftWindowAsync(minecraftProcess);
+
         Directory.CreateDirectory(_paths.RunsDirectory);
         var stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + "_" + record.Id[..Math.Min(8, record.Id.Length)];
         _originalRecording = Path.Combine(
@@ -720,7 +986,7 @@ public partial class MainWindow : Window
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        foreach (var arg in FfmpegArguments.Capture(_settings.Recording, _originalRecording))
+        foreach (var arg in FfmpegArguments.CaptureWindow(_settings.Recording, window, _originalRecording))
             info.ArgumentList.Add(arg);
 
         var recorder = Process.Start(info)
@@ -743,10 +1009,90 @@ public partial class MainWindow : Window
             var error = await errorTask;
             await progressTask;
             recorder.Dispose();
+            if (FfmpegArguments.IsWindowNotFoundError(error))
+                throw new WindowCaptureException(
+                    $"Fenêtre Minecraft « {window.Title} » introuvable par FFmpeg (fermée ou renommée " +
+                    "entre la détection et le démarrage). Enregistrement non démarré, aucun repli sur " +
+                    "le bureau entier : relancez la run avec la fenêtre du jeu affichée.");
             var details = string.IsNullOrWhiteSpace(error) ? "" : Environment.NewLine + error.Trim();
             throw new InvalidOperationException(
-                $"FFmpeg n'a pas commencé à capturer l'écran.{details}", ex);
+                $"FFmpeg n'a pas commencé à capturer la fenêtre Minecraft.{details}", ex);
         }
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextLength(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    /// <summary>
+    /// Fenêtres visibles et titrées du processus de jeu lancé (EnumWindows +
+    /// GetWindowThreadProcessId + GetWindowText). Le titre est conservé tel quel :
+    /// gdigrab cherche le titre exact. La sélection est déléguée au Core.
+    /// </summary>
+    private static List<WindowCandidate> EnumerateProcessWindows(int processId)
+    {
+        var candidates = new List<WindowCandidate>();
+        EnumWindowsProc callback = (hWnd, _) =>
+        {
+            GetWindowThreadProcessId(hWnd, out var ownerProcessId);
+            if (ownerProcessId == (uint)processId && IsWindowVisible(hWnd))
+            {
+                var length = GetWindowTextLength(hWnd);
+                if (length > 0)
+                {
+                    var text = new StringBuilder(length + 1);
+                    if (GetWindowText(hWnd, text, text.Capacity) > 0 &&
+                        !string.IsNullOrWhiteSpace(text.ToString()))
+                        candidates.Add(new WindowCandidate(text.ToString(), processId, hWnd.ToInt64()));
+                }
+            }
+            return true;
+        };
+        EnumWindows(callback, IntPtr.Zero);
+        GC.KeepAlive(callback);
+        return candidates;
+    }
+
+    /// <summary>
+    /// Attend brièvement (retries) que la fenêtre du processus Minecraft lancé
+    /// existe, puis la sélectionne via le Core. Aucun repli bureau entier :
+    /// fenêtre introuvable ou jeu terminé = <see cref="WindowCaptureException"/>.
+    /// </summary>
+    private async Task<WindowCandidate> WaitForMinecraftWindowAsync(Process process)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (true)
+        {
+            if (SafeHasExited(process))
+                throw new WindowCaptureException(
+                    "Le processus Minecraft s'est terminé avant l'enregistrement : aucune fenêtre " +
+                    "à capturer, aucun enregistrement du bureau entier n'a été fait.");
+            var candidates = EnumerateProcessWindows(process.Id);
+            if (MinecraftWindowSelection.TrySelect(candidates, process.Id) is { } window)
+                return window;
+            if (DateTime.UtcNow >= deadline)
+                return MinecraftWindowSelection.SelectOrThrow(candidates, process.Id);
+            await Task.Delay(250);
+        }
+    }
+
+    private static bool SafeHasExited(Process process)
+    {
+        try { return process.HasExited; }
+        catch { return true; }
     }
 
     private static async Task PumpRecorderProgressAsync(
@@ -805,8 +1151,14 @@ public partial class MainWindow : Window
                 await progressTask;
             var error = errorTask is null ? "" : await errorTask;
             if (recorder.ExitCode != 0)
+            {
+                if (FfmpegArguments.IsWindowNotFoundError(error))
+                    throw new WindowCaptureException(
+                        "Fenêtre Minecraft introuvable par FFmpeg pendant l'enregistrement (fenêtre " +
+                        "fermée ou renommée). Aucun enregistrement du bureau entier n'a été fait.");
                 throw new InvalidOperationException(
                     $"FFmpeg s'est arrêté avec le code {recorder.ExitCode}.{Environment.NewLine}{error.Trim()}");
+            }
         }
         finally
         {
@@ -823,44 +1175,124 @@ public partial class MainWindow : Window
             while (_conversionQueue.NextQueued() is { } job)
             {
                 _conversionQueue.Mark(job.RunId, "running");
+                await Dispatcher.InvokeAsync(RefreshAttempts);
                 try
                 {
+                    var record = _history.Records.FirstOrDefault(r => r.Id == job.RunId);
                     if (!File.Exists(job.InputFile))
-                        throw new FileNotFoundException("Vidéo originale introuvable.", job.InputFile);
-                    var ffmpeg = FindExecutable("ffmpeg.exe")
-                        ?? throw new FileNotFoundException("FFmpeg est introuvable pour la conversion.");
-                    var info = new ProcessStartInfo
                     {
-                        FileName = ffmpeg,
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardError = true
-                    };
-                    foreach (var arg in FfmpegArguments.Convert(job.Settings, job.InputFile, job.OutputFile))
-                        info.ArgumentList.Add(arg);
-                    using var process = Process.Start(info)
-                        ?? throw new InvalidOperationException("FFmpeg n'a pas pu démarrer la conversion.");
-                    var errorTask = process.StandardError.ReadToEndAsync();
-                    await process.WaitForExitAsync();
-                    var error = await errorTask;
-                    if (process.ExitCode != 0)
-                        throw new InvalidOperationException(
-                            $"La conversion FFmpeg a échoué avec le code {process.ExitCode}. {error.Trim()}");
+                        // Idempotence : original déjà supprimé mais vidéo compressée
+                        // vérifiée sur disque = conversion terminée, on nettoie.
+                        if (!OriginalRecordingCleanup.IsVerifiedConvertedFile(job.OutputFile))
+                            throw new FileNotFoundException(
+                                "Vidéo originale introuvable et aucune vidéo compressée vérifiée.",
+                                job.InputFile);
+                    }
+                    else
+                    {
+                        var ffmpeg = FindExecutable("ffmpeg.exe")
+                            ?? throw new FileNotFoundException("FFmpeg est introuvable pour la conversion.");
+                        var info = new ProcessStartInfo
+                        {
+                            FileName = ffmpeg,
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            RedirectStandardError = true
+                        };
+                        foreach (var arg in FfmpegArguments.Convert(job.Settings, job.InputFile, job.OutputFile))
+                            info.ArgumentList.Add(arg);
+                        using var process = Process.Start(info)
+                            ?? throw new InvalidOperationException("FFmpeg n'a pas pu démarrer la conversion.");
+                        var errorTask = process.StandardError.ReadToEndAsync();
+                        await process.WaitForExitAsync();
+                        var error = await errorTask;
+                        if (process.ExitCode != 0)
+                            throw new InvalidOperationException(
+                                $"La conversion FFmpeg a échoué avec le code {process.ExitCode}. {error.Trim()}");
+                        if (!OriginalRecordingCleanup.IsVerifiedConvertedFile(job.OutputFile))
+                            throw new InvalidOperationException(
+                                "Conversion terminée mais fichier compressé absent ou vide : original conservé.");
+                    }
+
                     _conversionQueue.Mark(job.RunId, "done");
+                    var cleanup = CleanupOriginalAfterConversion(job, record);
+                    var message = cleanup?.Outcome switch
+                    {
+                        OriginalCleanupOutcome.Deleted =>
+                            $"Conversion terminée · original supprimé · {Path.GetFileName(job.OutputFile)}",
+                        OriginalCleanupOutcome.Failed =>
+                            "Conversion terminée · original conservé (suppression impossible, " +
+                            "nouvel essai au prochain démarrage)",
+                        null or OriginalCleanupOutcome.AlreadyDeleted =>
+                            $"Conversion terminée · {Path.GetFileName(job.OutputFile)}",
+                        _ => $"Conversion terminée · original conservé ({cleanup.Message})"
+                    };
                     await Dispatcher.InvokeAsync(() =>
-                        StatusText.Text = $"Conversion terminée · {Path.GetFileName(job.OutputFile)}");
+                    {
+                        StatusText.Text = message;
+                        RefreshHistoryText();
+                        RefreshAttempts();
+                    });
                 }
                 catch (Exception ex)
                 {
                     _conversionQueue.Mark(job.RunId, "failed", ex.Message);
                     await Dispatcher.InvokeAsync(() =>
-                        StatusText.Text = "Conversion en échec · voir la file de conversion");
+                    {
+                        StatusText.Text = "Conversion en échec · original conservé · voir Tentatives";
+                        RefreshAttempts();
+                    });
                 }
             }
+
+            // Balayage après la file : originaux convertis restants (suppression
+            // ayant échoué, anciennes runs). Idempotent et protégé par les jobs.
+            try { _history.CleanupConvertedOriginals(_conversionQueue.Jobs); }
+            catch { /* nouvel essai au prochain démarrage */ }
+            await Dispatcher.InvokeAsync(() =>
+            {
+                RefreshHistoryText();
+                RefreshAttempts();
+            });
         }
         finally
         {
             _conversionLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Après une conversion réussie et vérifiée : supprime l'original non
+    /// compressé du record correspondant et persiste l'historique. Un échec de
+    /// suppression ne fait jamais échouer la conversion (job déjà « done ») :
+    /// le balayage au démarrage réessaiera.
+    /// </summary>
+    private OriginalCleanupResult? CleanupOriginalAfterConversion(ConversionJob job, RunRecord? record)
+    {
+        if (record is null)
+            return null; // pas d'historique correspondant : ne pas supprimer à l'aveugle
+        try
+        {
+            record.ConvertedRecording = job.OutputFile;
+            if (!record.OriginalRecordingDeleted &&
+                string.IsNullOrWhiteSpace(record.OriginalRecording))
+                record.OriginalRecording = job.InputFile;
+            var result = OriginalRecordingCleanup.TryDeleteOriginalAfterConversion(record);
+            _history.Update(record);
+            if (result.HistoryChanged &&
+                !string.IsNullOrWhiteSpace(record.MetadataFile) &&
+                File.Exists(record.MetadataFile))
+            {
+                try { JsonStore.Save(record.MetadataFile, record); }
+                catch { /* métadonnées secondaires, l'historique fait foi */ }
+            }
+            return result;
+        }
+        catch
+        {
+            try { _history.Update(record); }
+            catch { /* persistance retentée au prochain balayage */ }
+            return null;
         }
     }
 
@@ -925,22 +1357,28 @@ public partial class MainWindow : Window
 
     private void CheckIntegrity()
     {
-        if (!File.Exists(_paths.ManifestFile))
+        if (!File.Exists(_paths.EncryptedPackFile))
         {
-            IntegrityText.Text = "Pack officiel à initialiser au premier lancement";
+            IntegrityText.Text = FindBundledPack() is not null
+                ? "Pack chiffré fourni · à installer au premier lancement"
+                : "Pack chiffré à initialiser au premier lancement";
             StatusText.Text = "Instance isolée prête";
             return;
         }
         try
         {
-            var manifest = ModPack.LoadManifest(_paths.ManifestFile);
-            IntegrityText.Text = $"Pack officiel strict · {manifest.Mods.Count} mod(s)";
+            var key = TryLoadPackKey()
+                ?? throw new InvalidOperationException(
+                    "clé locale absente (pack-key.dpapi) pour déchiffrer mods.pack sur ce poste");
+            var manifest = EncryptedModPack.Verify(_paths.EncryptedPackFile, key);
+            _packManifest = manifest;
+            IntegrityText.Text = $"Pack chiffré strict · {manifest.Mods.Count} mod(s) · AES-256-GCM";
             StatusText.Text = "Instance isolée prête";
         }
-        catch
+        catch (Exception ex)
         {
-            IntegrityText.Text = "Pack officiel à vérifier";
-            StatusText.Text = "Manifeste officiel illisible ou invalide";
+            IntegrityText.Text = "Pack chiffré à vérifier";
+            StatusText.Text = "Pack chiffré illisible : " + ex.Message;
         }
     }
 
@@ -1026,5 +1464,177 @@ public partial class MainWindow : Window
         var category = SelectedCategory();
         VersionValue.Text = category.MinecraftVersion;
         SeedValue.Text = category.Seed;
+    }
+
+    // ---------- Vue Tentatives ----------
+
+    private void NavRun_Click(object sender, RoutedEventArgs e) => ShowView(attempts: false);
+
+    private void NavAttempts_Click(object sender, RoutedEventArgs e) => ShowView(attempts: true);
+
+    private void ShowView(bool attempts)
+    {
+        RunView.Visibility = attempts ? Visibility.Collapsed : Visibility.Visible;
+        AttemptsView.Visibility = attempts ? Visibility.Visible : Visibility.Collapsed;
+        NavRunButton.Background = (Brush)FindResource(attempts ? "PanelAltBrush" : "AccentBrush");
+        NavRunButton.Foreground = attempts
+            ? (Brush)FindResource("TextBrush")
+            : new SolidColorBrush(Color.FromRgb(0x11, 0x11, 0x11));
+        NavRunButton.BorderThickness = new Thickness(attempts ? 1 : 0);
+        NavAttemptsButton.Background = (Brush)FindResource(attempts ? "AccentBrush" : "PanelAltBrush");
+        NavAttemptsButton.Foreground = attempts
+            ? new SolidColorBrush(Color.FromRgb(0x11, 0x11, 0x11))
+            : (Brush)FindResource("TextBrush");
+        NavAttemptsButton.BorderThickness = new Thickness(attempts ? 0 : 1);
+        if (attempts)
+            RefreshAttempts();
+    }
+
+    /// <summary>
+    /// Liste dense des tentatives, plus récente d'abord. Rafraîchie au
+    /// constructeur, à l'ouverture de l'onglet, en fin de run et en fin de
+    /// conversion. Doit être appelée sur le thread UI.
+    /// </summary>
+    private void RefreshAttempts()
+    {
+        if (_history is null || _conversionQueue is null || AttemptsList is null) return;
+        var conversionByRun = _conversionQueue.Jobs
+            .GroupBy(job => job.RunId)
+            .ToDictionary(group => group.Key, group => group.Last().Status, StringComparer.Ordinal);
+        var rows = _history.Records
+            .OrderByDescending(record => record.StartedAt)
+            .Select(record => new AttemptRow(
+                record,
+                conversionByRun.TryGetValue(record.Id, out var status) ? status : null))
+            .ToList();
+        AttemptsList.ItemsSource = rows;
+        AttemptsEmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        AttemptsCountText.Text = rows.Count == 0
+            ? ""
+            : $"{rows.Count} tentative(s) · plus récente d'abord";
+    }
+
+    private void AttemptsList_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        // Le bouton OUVRIR gère son propre clic ; la ligne ouvre aussi la vidéo.
+        if (FindAncestor<System.Windows.Controls.Button>(e.OriginalSource as DependencyObject) is not null) return;
+        if (FindAncestor<System.Windows.Controls.ListBoxItem>(e.OriginalSource as DependencyObject)?.DataContext is AttemptRow row)
+            OpenAttempt(row);
+    }
+
+    private void OpenAttempt_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as System.Windows.Controls.Button)?.DataContext is AttemptRow row)
+            OpenAttempt(row);
+    }
+
+    /// <summary>
+    /// Ouvre la vidéo COMPRESSÉE avec le lecteur par défaut, uniquement si le
+    /// fichier est présent et non vide. Jamais de repli sur l'original.
+    /// </summary>
+    private void OpenAttempt(AttemptRow row)
+    {
+        var path = row.Record.ConvertedRecording;
+        if (!OriginalRecordingCleanup.IsVerifiedConvertedFile(path))
+        {
+            StatusText.Text =
+                $"Vidéo compressée indisponible pour la tentative du {row.DateText} : " +
+                "fichier absent ou vide (conversion pas terminée ou échouée). " +
+                "L'enregistrement original n'est pas ouvert.";
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = path!,
+                UseShellExecute = true
+            });
+            StatusText.Text = $"Ouverture de la vidéo compressée · {Path.GetFileName(path)}";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "Impossible d'ouvrir la vidéo compressée : " + ex.Message;
+        }
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? current) where T : DependencyObject
+    {
+        while (current is not null)
+        {
+            if (current is T match) return match;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+
+    /// <summary>Ligne de la vue Tentatives : formatage dense, aucune donnée inventée.</summary>
+    private sealed class AttemptRow
+    {
+        public AttemptRow(RunRecord record, string? conversionStatus)
+        {
+            Record = record;
+            DateText = record.StartedAt == default
+                ? "—"
+                : record.StartedAt.ToLocalTime()
+                    .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            CategoryText = string.IsNullOrWhiteSpace(record.CategoryName)
+                ? record.CategoryId
+                : record.CategoryName;
+            SeedText = string.IsNullOrWhiteSpace(record.Seed) ? "—" : record.Seed;
+            StatusText = record.Status switch
+            {
+                RunStatus.Recording => "En cours",
+                RunStatus.Finished => "Terminée",
+                RunStatus.Abandoned => "Abandonnée",
+                RunStatus.Crashed => "Crash",
+                RunStatus.GameClosed => "Jeu fermé",
+                RunStatus.Interrupted => "Interrompue",
+                RunStatus.Converting => "Conversion…",
+                RunStatus.Converted => "Convertie",
+                RunStatus.ConversionFailed => "Conversion échouée",
+                _ => record.Status.ToString()
+            };
+            TimeText = record.FinalTime is null
+                ? "—"
+                : RunSession.FormatTime(record.FinalTime.Value);
+            SplitsText = record.Splits.Count == 0
+                ? "—"
+                : string.Join(" · ", record.Splits.Select(split =>
+                    $"{split.Name} {RunSession.FormatTime(TimeSpan.FromMilliseconds(split.ElapsedMilliseconds))}"));
+            CanOpen = OriginalRecordingCleanup.IsVerifiedConvertedFile(record.ConvertedRecording);
+            VideoText = CanOpen
+                ? $"Prête · {FormatSize(SafeLength(record.ConvertedRecording!))}"
+                : conversionStatus switch
+                {
+                    "queued" => "Conversion en file",
+                    "running" => "Conversion en cours",
+                    "failed" => "Conversion échouée",
+                    _ => string.IsNullOrWhiteSpace(record.ConvertedRecording)
+                        ? "Aucune vidéo"
+                        : "Fichier absent"
+                };
+        }
+
+        public RunRecord Record { get; }
+        public string DateText { get; }
+        public string CategoryText { get; }
+        public string SeedText { get; }
+        public string StatusText { get; }
+        public string TimeText { get; }
+        public string SplitsText { get; }
+        public string VideoText { get; }
+        public bool CanOpen { get; }
+
+        private static long SafeLength(string path)
+        {
+            try { return new FileInfo(path).Length; }
+            catch { return 0; }
+        }
+
+        private static string FormatSize(long bytes) =>
+            bytes >= 1024 * 1024
+                ? $"{(bytes / 1048576.0).ToString("0.0", CultureInfo.CurrentCulture)} Mo"
+                : $"{Math.Max(1, bytes / 1024)} Ko";
     }
 }

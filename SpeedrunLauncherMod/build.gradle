@@ -35,12 +35,20 @@ processResources {
     }
 }
 
+tasks.register('verifyTimerTests', JavaExec) {
+    group = 'verification'
+    description = 'Tests Java purs du chronomètre intégré (sans Minecraft).'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'fr.speedrunlauncher.RunTimerTest'
+    dependsOn tasks.named('testClasses')
+}
+
 tasks.register('verifyPureTests', JavaExec) {
     group = 'verification'
-    description = 'Tests Java purs du parser de configuration (sans Minecraft).'
+    description = 'Tests Java purs du parser de configuration et du chronomètre (sans Minecraft).'
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'fr.speedrunlauncher.RunConfigTest'
-    dependsOn tasks.named('testClasses')
+    dependsOn tasks.named('testClasses'), tasks.named('verifyTimerTests')
 }
 
 tasks.named('test') {

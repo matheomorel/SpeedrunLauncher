@@ -29,7 +29,10 @@ public sealed class LauncherSettings
 public sealed class RecordingSettings
 {
     public int Fps { get; set; } = 60;
-    public string CaptureMode { get; set; } = "desktop"; // desktop | window
+    // Défaut "window" : on n'enregistre que la fenêtre Minecraft. "desktop"
+    // n'existe plus que comme choix explicite (ancien settings.json / debug) ;
+    // le WPF doit forcer "window" avec le titre détecté du processus lancé.
+    public string CaptureMode { get; set; } = "window"; // window | desktop (explicite uniquement)
     public string? WindowTitle { get; set; }
     public string? AudioDevice { get; set; }
     public int ConvertWidth { get; set; } = 1280;
@@ -41,7 +44,9 @@ public sealed class RecordingSettings
     {
         Fps = Math.Clamp(Fps, 15, 240);
         CaptureMode = string.Equals(CaptureMode, "window", StringComparison.OrdinalIgnoreCase) ? "window" : "desktop";
-        WindowTitle = string.IsNullOrWhiteSpace(WindowTitle) ? null : WindowTitle.Trim();
+        // Titre conservé tel quel (pas de Trim) : gdigrab cherche le titre
+        // exact de la fenêtre, espaces de début/fin compris.
+        WindowTitle = string.IsNullOrWhiteSpace(WindowTitle) ? null : WindowTitle;
         AudioDevice = string.IsNullOrWhiteSpace(AudioDevice) ? null : AudioDevice.Trim();
         ConvertWidth = Math.Clamp(ConvertWidth, 320, 3840);
         ConvertHeight = Math.Clamp(ConvertHeight, 180, 2160);

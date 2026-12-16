@@ -21,6 +21,14 @@ public sealed class LauncherPaths
     public string SkinFile => Path.Combine(DataDirectory, "skin.png");
     public string PackDirectory => Path.Combine(DataDirectory, "mods");
     public string ManifestFile => Path.Combine(PackDirectory, "manifest.json");
+    /// <summary>Pack de mods chiffré (aucun jar en clair livré). Voir EncryptedModPack.</summary>
+    public string EncryptedPackFile => Path.Combine(PackDirectory, "mods.pack");
+    /// <summary>
+    /// Emplacement prévu pour la clé du pack protégée par DPAPI (blob écrit
+    /// par le WPF sous Windows, jamais la clé en clair). Le Core ne lit ni
+    /// n'écrit ce fichier : il reçoit la clé déprotégée de l'appelant.
+    /// </summary>
+    public string ProtectedPackKeyFile => Path.Combine(DataDirectory, "pack-key.dpapi");
     public string RunsDirectory => Path.Combine(DataDirectory, "runs");
     public string InstanceModsDirectory => Path.Combine(InstanceDirectory, "mods");
     public string InstanceConfigDirectory => Path.Combine(InstanceDirectory, "config");

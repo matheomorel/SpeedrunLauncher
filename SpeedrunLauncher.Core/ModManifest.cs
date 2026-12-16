@@ -16,6 +16,8 @@ public sealed class ModManifestEntry
     public string File { get; set; } = "";
     public string Sha256 { get; set; } = "";
     public string? Sha1 { get; set; }
+    /// <summary>Taille en octets si connue (manifestes récents / pack chiffré).</summary>
+    public long? Size { get; set; }
 }
 
 public static class Hashing
@@ -106,7 +108,8 @@ public static class ModPack
                 {
                     File = name,
                     Sha256 = Hashing.Sha256(path),
-                    Sha1 = Hashing.Sha1(path)
+                    Sha1 = Hashing.Sha1(path),
+                    Size = new FileInfo(path).Length
                 };
             }).ToList()
         };

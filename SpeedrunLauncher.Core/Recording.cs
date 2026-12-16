@@ -2,6 +2,64 @@ namespace SpeedrunLauncher.Core;
 
 public static class FfmpegArguments
 {
+    /// <summary>
+    /// Entrée gdigrab ciblant une fenêtre par son titre EXACT :
+    /// <c>title=&lt;titre&gt;</c>. Aucun échappement shell n'est nécessaire ni
+    /// appliqué : l'argument doit être passé tel quel via
+    /// <c>ProcessStartInfo.ArgumentList</c> (jamais concaténé dans une ligne
+    /// de commande). Après le préfixe <c>title=</c>, FFmpeg prend tout le
+    /// reste de l'argument comme titre littéral (espaces, « = », guillemets
+    /// compris) et cherche la fenêtre portant exactement ce titre.
+    /// </summary>
+    public static string GdigrabWindowInput(string? windowTitle)
+    {
+        if (string.IsNullOrWhiteSpace(windowTitle))
+            throw new WindowCaptureException(
+                "Titre de la fenêtre Minecraft inconnu : l'enregistrement ne démarre pas. " +
+                "Détectez d'abord la fenêtre du processus de jeu lancé. " +
+                "Aucun enregistrement du bureau entier n'a été fait.");
+        if (windowTitle.Any(c => c is '\0' or '\r' or '\n'))
+            throw new WindowCaptureException(
+                "Titre de fenêtre invalide (caractère de contrôle) : l'enregistrement ne démarre pas.");
+        return "title=" + windowTitle;
+    }
+
+    /// <summary>
+    /// Arguments FFmpeg pour enregistrer UNIQUEMENT la fenêtre portant le
+    /// titre exact fourni (détecté par le WPF sur le processus Java lancé,
+    /// voir <see cref="MinecraftWindowSelection"/>). Lève
+    /// <see cref="WindowCaptureException"/> si le titre est absent : jamais
+    /// de repli silencieux sur le bureau entier.
+    /// </summary>
+    public static IReadOnlyList<string> CaptureWindow(
+        RecordingSettings settings, string? windowTitle, string outputFile)
+    {
+        var forced = settings.Normalized();
+        forced.CaptureMode = "window";
+        forced.WindowTitle = windowTitle;
+        return Capture(forced, outputFile);
+    }
+
+    /// <summary>Surcharge prenant directement la fenêtre sélectionnée.</summary>
+    public static IReadOnlyList<string> CaptureWindow(
+        RecordingSettings settings, WindowCandidate window, string outputFile)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        return CaptureWindow(settings, window.Title, outputFile);
+    }
+
+    /// <summary>
+    /// Vrai si la sortie d'erreur FFmpeg indique que gdigrab n'a pas trouvé
+    /// la fenêtre demandée (fenêtre fermée/renommée entre la détection et le
+    /// démarrage). Le WPF peut alors afficher un message clair au lieu du
+    /// journal FFmpeg brut.
+    /// </summary>
+    public static bool IsWindowNotFoundError(string? ffmpegStderr) =>
+        !string.IsNullOrEmpty(ffmpegStderr) &&
+        (ffmpegStderr.Contains("Can't find window", StringComparison.OrdinalIgnoreCase) ||
+         ffmpegStderr.Contains("Cannot find window", StringComparison.OrdinalIgnoreCase) ||
+         ffmpegStderr.Contains("window not found", StringComparison.OrdinalIgnoreCase));
+
     public static IReadOnlyList<string> Capture(RecordingSettings settings, string outputFile)
     {
         settings = settings.Normalized();
@@ -11,9 +69,11 @@ public static class FfmpegArguments
             "-f", "gdigrab",
             "-framerate", settings.Fps.ToString()
         };
-        if (settings.CaptureMode == "window" && !string.IsNullOrWhiteSpace(settings.WindowTitle))
-            args.AddRange(["-i", $"title={settings.WindowTitle}"]);
+        if (settings.CaptureMode == "window")
+            // Strict : pas de titre = erreur claire, jamais "desktop".
+            args.AddRange(["-i", GdigrabWindowInput(settings.WindowTitle)]);
         else
+            // Bureau entier uniquement si explicitement configuré.
             args.AddRange(["-i", "desktop"]);
 
         if (!string.IsNullOrWhiteSpace(settings.AudioDevice))

@@ -36,6 +36,15 @@ public sealed class RunRecord
     public List<RunSplit> Splits { get; set; } = new();
     public string? OriginalRecording { get; set; }
     public string? ConvertedRecording { get; set; }
+    /// <summary>
+    /// Vrai quand l'enregistrement original non compressé a été supprimé
+    /// après une conversion 720p30 réussie et vérifiée (voir
+    /// <see cref="OriginalRecordingCleanup"/>). Dans ce cas
+    /// <see cref="OriginalRecording"/> est vidé pour qu'aucune interface ne
+    /// tente d'ouvrir le fichier disparu.
+    /// </summary>
+    public bool OriginalRecordingDeleted { get; set; }
+    public DateTimeOffset? OriginalRecordingDeletedAt { get; set; }
     public string? MetadataFile { get; set; }
     public string? Notes { get; set; }
 
@@ -112,6 +121,24 @@ public sealed class RunHistoryStore
             }
             if (changed > 0) SaveLocked();
             return changed;
+        }
+    }
+
+    /// <summary>
+    /// Balayage au démarrage : supprime l'original non compressé des runs déjà
+    /// converties et vérifiées dont l'original traîne encore, met à jour
+    /// l'historique et le persiste si quelque chose a changé. Passer les jobs
+    /// de <see cref="ConversionQueue"/> pour ne jamais toucher une conversion
+    /// queued/running/failed. Voir <see cref="OriginalRecordingCleanup"/>.
+    /// </summary>
+    public IReadOnlyList<OriginalCleanupResult> CleanupConvertedOriginals(
+        IEnumerable<ConversionJob>? conversionJobs = null)
+    {
+        lock (_lock)
+        {
+            var results = OriginalRecordingCleanup.CleanupConvertedOriginals(_records, conversionJobs);
+            if (results.Any(r => r.HistoryChanged)) SaveLocked();
+            return results;
         }
     }
 

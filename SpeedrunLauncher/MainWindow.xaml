@@ -18,6 +18,7 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal">
                 <Image Source="logo.png" Width="44" Height="44" Margin="0,0,14,0"
@@ -28,12 +29,26 @@
                                Foreground="{StaticResource MutedBrush}" FontSize="13"/>
                 </StackPanel>
             </StackPanel>
-            <TextBlock Grid.Column="1" Text="2.1.0" FontSize="12"
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                        Margin="0,0,18,0">
+                <Button x:Name="NavRunButton" Content="RUN" Width="92" Height="38"
+                        Click="NavRun_Click"
+                        Background="{StaticResource AccentBrush}" Foreground="#111111"
+                        BorderBrush="#4A4A4A" BorderThickness="0"
+                        FontSize="12" FontWeight="ExtraBold" Cursor="Hand"/>
+                <Button x:Name="NavAttemptsButton" Content="TENTATIVES" Width="132" Height="38"
+                        Margin="8,0,0,0" Click="NavAttempts_Click"
+                        Background="{StaticResource PanelAltBrush}"
+                        Foreground="{StaticResource TextBrush}"
+                        BorderBrush="#4A4A4A" BorderThickness="1"
+                        FontSize="12" FontWeight="ExtraBold" Cursor="Hand"/>
+            </StackPanel>
+            <TextBlock Grid.Column="2" Text="2.1.0" FontSize="12"
                        Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
                        Typography.NumeralAlignment="Tabular"/>
         </Grid>
 
-        <Grid Grid.Row="1">
+        <Grid x:Name="RunView" Grid.Row="1">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="1.1*"/>
                 <ColumnDefinition Width="20"/>
@@ -179,6 +194,122 @@
             </Border>
         </Grid>
 
+        <Border x:Name="AttemptsView" Grid.Row="1" Background="{StaticResource PanelBrush}"
+                CornerRadius="2" Padding="24" Visibility="Collapsed">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid Grid.Row="0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="Tentatives" FontSize="21" FontWeight="Bold"/>
+                        <TextBlock Text="Historique des runs · clic sur une ligne ou OUVRIR pour lire la vidéo compressée."
+                                   Foreground="{StaticResource MutedBrush}" Margin="0,5,0,0"/>
+                    </StackPanel>
+                    <TextBlock x:Name="AttemptsCountText" Grid.Column="1" FontSize="12"
+                               Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
+                               Typography.NumeralAlignment="Tabular"/>
+                </Grid>
+                <Grid Grid.Row="1" Margin="8,18,26,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="130"/>
+                        <ColumnDefinition Width="150"/>
+                        <ColumnDefinition Width="155"/>
+                        <ColumnDefinition Width="118"/>
+                        <ColumnDefinition Width="88"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="145"/>
+                        <ColumnDefinition Width="92"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="DATE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                    <TextBlock Grid.Column="1" Text="CATÉGORIE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                    <TextBlock Grid.Column="2" Text="SEED" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                    <TextBlock Grid.Column="3" Text="STATUT" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                    <TextBlock Grid.Column="4" Text="TEMPS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                    <TextBlock Grid.Column="5" Text="SPLITS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                    <TextBlock Grid.Column="6" Text="VIDÉO COMPRESSÉE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                </Grid>
+                <Grid Grid.Row="2">
+                    <ListBox x:Name="AttemptsList" Background="Transparent" BorderThickness="0"
+                             Foreground="{StaticResource TextBrush}"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             MouseLeftButtonUp="AttemptsList_MouseLeftButtonUp">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Padding" Value="0"/>
+                                <Setter Property="Margin" Value="0"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="BorderBrush" Value="#2A2A2A"/>
+                                <Setter Property="BorderThickness" Value="0,0,0,1"/>
+                                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                                <Setter Property="Cursor" Value="Hand"/>
+                                <Style.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter Property="Background" Value="#242424"/>
+                                    </Trigger>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter Property="Background" Value="#2E2E2E"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="8,7">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="130"/>
+                                        <ColumnDefinition Width="150"/>
+                                        <ColumnDefinition Width="155"/>
+                                        <ColumnDefinition Width="118"/>
+                                        <ColumnDefinition Width="88"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="145"/>
+                                        <ColumnDefinition Width="92"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding DateText}" FontSize="12"
+                                               VerticalAlignment="Center" Margin="0,0,8,0"
+                                               Typography.NumeralAlignment="Tabular"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding CategoryText}" FontSize="12"
+                                               VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding SeedText}" FontSize="12"
+                                               VerticalAlignment="Center" Margin="0,0,8,0"
+                                               Typography.NumeralAlignment="Tabular"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding StatusText}" FontSize="12"
+                                               VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap"/>
+                                    <TextBlock Grid.Column="4" Text="{Binding TimeText}" FontSize="12" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" Margin="0,0,8,0"
+                                               Typography.NumeralAlignment="Tabular"/>
+                                    <TextBlock Grid.Column="5" Text="{Binding SplitsText}" FontSize="12"
+                                               Foreground="{StaticResource MutedBrush}"
+                                               VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap"
+                                               Typography.NumeralAlignment="Tabular"/>
+                                    <TextBlock Grid.Column="6" Text="{Binding VideoText}" FontSize="12"
+                                               VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap"/>
+                                    <Button Grid.Column="7" Content="OUVRIR" Width="84" Height="30"
+                                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            Click="OpenAttempt_Click"
+                                            Background="{StaticResource PanelAltBrush}"
+                                            Foreground="{StaticResource TextBrush}"
+                                            BorderBrush="#4A4A4A" BorderThickness="1"
+                                            FontSize="11" FontWeight="Bold" Cursor="Hand"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock x:Name="AttemptsEmptyText" Text="Aucune tentative enregistrée pour le moment."
+                               Foreground="{StaticResource MutedBrush}" FontSize="13"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                               Visibility="Collapsed"/>
+                </Grid>
+            </Grid>
+        </Border>
+
         <Grid Grid.Row="2" Margin="0,22,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -190,7 +321,7 @@
                            Foreground="{StaticResource MutedBrush}"/>
                 <TextBlock x:Name="StatusText" Text="En attente de configuration"
                            FontSize="11" Foreground="{StaticResource MutedBrush}"
-                           Margin="0,8,0,0"/>
+                           Margin="0,8,0,0" TextWrapping="Wrap"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal">
                 <Button x:Name="SplitButton" Content="SPLIT" Width="110" Height="54"
