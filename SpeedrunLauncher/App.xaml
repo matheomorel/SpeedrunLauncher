@@ -1,0 +1,19 @@
+<Application x:Class="SpeedrunLauncher.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             StartupUri="MainWindow.xaml">
+    <Application.Resources>
+        <Color x:Key="BackgroundColor">#101512</Color>
+        <Color x:Key="PanelColor">#19221C</Color>
+        <Color x:Key="PanelAltColor">#202C23</Color>
+        <Color x:Key="AccentColor">#55D477</Color>
+        <Color x:Key="TextColor">#F1F5F2</Color>
+        <Color x:Key="MutedColor">#A5B2A8</Color>
+        <SolidColorBrush x:Key="BackgroundBrush" Color="{StaticResource BackgroundColor}"/>
+        <SolidColorBrush x:Key="PanelBrush" Color="{StaticResource PanelColor}"/>
+        <SolidColorBrush x:Key="PanelAltBrush" Color="{StaticResource PanelAltColor}"/>
+        <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}"/>
+        <SolidColorBrush x:Key="TextBrush" Color="{StaticResource TextColor}"/>
+        <SolidColorBrush x:Key="MutedBrush" Color="{StaticResource MutedColor}"/>
+    </Application.Resources>
+</Application>

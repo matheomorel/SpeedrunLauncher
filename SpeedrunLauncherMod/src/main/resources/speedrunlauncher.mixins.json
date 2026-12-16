@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "fr.speedrunlauncher.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "TitleScreenMixin",
+    "ScreenInvoker",
+    "CreateWorldScreenMixin",
+    "CreateWorldScreenInvoker"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

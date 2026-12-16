@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "speedrunlauncher",
+  "version": "${version}",
+  "name": "Speedrun Launcher Menu",
+  "description": "Replaces the title menu and launches the configured speedrun world.",
+  "environment": "client",
+  "mixins": [
+    "speedrunlauncher.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "26.3",
+    "java": ">=21"
+  }
+}

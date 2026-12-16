@@ -1,0 +1,36 @@
+﻿# Builds
+**/bin/
+**/obj/
+**/build/
+.gradle/
+out/
+dist/
+publish/
+
+# Packages / artefacts
+*.zip
+*.exe
+*.dll
+*.pdb
+*.jar
+
+# IDE / OS
+.vs/
+.idea/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+
+# Local config / secrets
+.env
+*.env
+event.json
+profile.json
+config.local.json
+*.local.json
+
+# Logs / captures
+*.log
+videos/
+recordings/
