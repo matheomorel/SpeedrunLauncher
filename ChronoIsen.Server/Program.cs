@@ -49,10 +49,25 @@ app.MapGet("/setup/discord", () =>
         <title>Chrono ISEN — initialisation Discord</title>
         <style>body{font-family:system-ui;background:#111;color:#eee;max-width:560px;margin:40px auto;padding:20px}label{display:block;margin:18px 0 6px}input{width:100%;box-sizing:border-box;padding:12px;background:#222;color:#fff;border:1px solid #555}button{margin-top:22px;padding:12px 18px;background:#fff;color:#000;border:0;font-weight:700}</style>
         <h1>Chrono ISEN</h1><p>Colle le code d’initialisation temporaire et le token du bot. Le token est écrit uniquement sur le PC qui héberge le serveur, puis cette page est désactivée.</p>
-        <form method="post" action="/setup/discord">
-        <label>Code d’initialisation<input name="setupCode" type="password" autocomplete="one-time-code" required></label>
-        <label>Token Discord du bot<input name="discordToken" type="password" autocomplete="off" required></label>
-        <button type="submit">Initialiser le bot</button></form></html>
+        <form id="setupForm" method="post" action="/setup/discord">
+        <label>Code d’initialisation<input id="setupCode" name="setupCode" type="password" autocomplete="one-time-code" required></label>
+        <label>Token Discord du bot<input id="discordToken" name="discordToken" type="password" autocomplete="off" required></label>
+        <button id="pasteToken" type="button">Coller le token depuis le presse-papiers</button>
+        <p id="pasteStatus" role="status"></p>
+        <button type="submit">Initialiser le bot</button></form>
+        <script>
+        document.getElementById('pasteToken').addEventListener('click', async () => {
+          const status = document.getElementById('pasteStatus');
+          try {
+            const token = (await navigator.clipboard.readText()).trim();
+            if (!token) { status.textContent = 'Presse-papiers vide.'; return; }
+            document.getElementById('discordToken').value = token;
+            status.textContent = 'Token collé (' + token.length + ' caractères).';
+          } catch {
+            status.textContent = 'Lecture du presse-papiers refusée par le navigateur.';
+          }
+        });
+        </script></html>
         """;
     return Results.Content(html, "text/html; charset=utf-8");
 });
