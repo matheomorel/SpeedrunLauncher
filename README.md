@@ -24,7 +24,7 @@ Ancien nom du projet : SpeedrunLauncher. Le nom du dépôt, l'exécutable et le 
 9. Enregistrement FFmpeg de la **fenêtre Minecraft uniquement** (`gdigrab title=<titre exact>` de la fenêtre du processus de jeu lancé, jamais le bureau entier en repli silencieux : fenêtre introuvable = erreur claire, pas d'enregistrement). FPS et périphérique audio DirectShow optionnel configurables (`settings.json`). Conversion 720p/30 FPS H.264 + AAC en **file d'attente persistante** (`conversion-queue.json`) : une conversion interrompue par un crash repart au prochain démarrage. **Après conversion réussie et vérifiée** (fichier présent, taille > 0), l'enregistrement original non compressé est supprimé et l'historique est marqué (`originalRecordingDeleted`) ; jamais de suppression si la conversion est absente, vide, en cours ou en échec. Métadonnées JSON écrites à côté de chaque vidéo.
 10. Skin PNG 64×64 ou 64×32 importé, prévisualisé et **appliqué localement** via un resource pack de l'instance isolée (`resourcepacks\speedrunlauncher-skin.zip`), sans aucun service de compte.
 11. Catégories/seeds multiples dans `event.json` (voir ci-dessous), sélection dans l'interface.
-12. **Envoi automatique des enregistrements** : dès qu'une run terminée est convertie, le launcher met la vidéo compressée en file, calcule son SHA-256, l'envoie en parties reprenables vers le stockage privé via l'API de soumission configurée, puis publie sur Discord par webhook un message contenant le lien de la vidéo, la personne et le temps. Fermeture ou coupure pendant l'upload : reprise des parties manquantes au prochain lancement. Échec Discord après réception de la vidéo : seul le message est réessayé. Configuration dans l'onglet Tentatives (API HTTPS, code participant protégé par DPAPI, webhook Discord, envoi auto activé par défaut). Contrat serveur complet dans `SUBMISSION_API.md`. Aucun bot Discord n'est créé ou modifié par ce projet pour le moment.
+12. **Envoi automatique des enregistrements** : dès qu'une run terminée est convertie, le launcher met la vidéo compressée en file, calcule son SHA-256 et l'envoie en parties reprenables au serveur Chrono ISEN. Le serveur vérifie le fichier, le stocke en privé, puis son **bot Discord** publie le lien, la personne et le temps dans le salon de validation avec les boutons Valider/Refuser. Fermeture ou coupure pendant l'upload : reprise des parties manquantes au prochain lancement. Configuration dans l'onglet Tentatives (API HTTPS, code participant protégé par DPAPI, envoi auto activé par défaut ; webhook seulement en secours optionnel). Voir `DISCORD_BOT.md` et `SUBMISSION_API.md`.
 
 ## Configuration
 
@@ -58,7 +58,7 @@ Exemple `event.json` :
 }
 ```
 
-Ne commitez jamais `event.json` avec un vrai webhook : il est dans `.gitignore`. Le code participant ne va pas dans `event.json` : il est saisi dans l'onglet Tentatives et protégé localement par DPAPI.
+Ne commitez jamais `event.json` avec un vrai webhook : il est dans `.gitignore`. Le code participant ne va pas dans `event.json` : il est saisi dans l'onglet Tentatives et protégé localement par DPAPI. Avec le bot Discord côté serveur, `discordWebhook` peut rester vide.
 
 ## Prérequis
 
@@ -80,6 +80,10 @@ cd SpeedrunLauncherMod
 cd ..
 dotnet run --project SpeedrunLauncher.Tests
 
+# Serveur + bot Discord
+dotnet run --project ChronoIsen.Server -c Release -- self-test
+docker compose up -d --build
+
 # Launcher
 dotnet build SpeedrunLauncher.sln -c Release
 dotnet publish SpeedrunLauncher -c Release -r win-x64 --self-contained false `
@@ -96,6 +100,7 @@ Installeur Inno Setup : compiler `SpeedrunLauncherSetup.iss` après le publish (
 - `SpeedrunLauncher.Core` : logique testable sans WPF/Minecraft (réglages, catégories, manifeste strict, historique/PB/splits, machine à états de run, arguments FFmpeg, file de conversion, envoi reprenable des enregistrements, notification Discord, protocole signal v2, skin resource pack).
 - `SpeedrunLauncher.Tests` : tests console autonomes du Core (aucune dépendance de test à télécharger).
 - `SpeedrunLauncherMod` : mod Fabric menu + création de monde + signal v2, Gradle Wrapper 9.9.0 (checksum de distribution épinglé).
+- `ChronoIsen.Server` : API de soumission, stockage privé des MP4, liens signés et bot Discord de validation/classement. Déploiement dans `DISCORD_BOT.md`.
 
 ## Limites connues
 
@@ -104,7 +109,7 @@ Installeur Inno Setup : compiler `SpeedrunLauncherSetup.iss` après le publish (
 - Le skin est appliqué localement dans l'instance isolée uniquement ; ce n'est pas un skin de compte.
 - L'audio n'est capturé que si un périphérique DirectShow est renseigné dans `settings.json`.
 - Les contrôles locaux ne garantissent pas à eux seuls l'absence de triche ; validation par les organisateurs toujours nécessaire.
-- Le client d'envoi du launcher est prêt, mais l'API serveur, le stockage privé, la distribution des codes participants et le salon Discord de validation doivent encore être déployés côté organisateur (voir `SUBMISSION_API.md`). Le bot Discord viendra plus tard, séparément ; en attendant, le launcher publie le lien par webhook après réception complète de la vidéo.
+- Le serveur et le bot Discord sont implémentés, mais ils doivent encore être déployés par l'organisateur avec un nom de domaine HTTPS, un token de bot, les IDs des salons/rôles et les codes participants (voir `DISCORD_BOT.md`). Aucun secret Discord n'est dans le dépôt ni dans le launcher.
 
 ## Pack de mods chiffré (.pack)
 

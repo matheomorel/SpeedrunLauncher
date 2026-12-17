@@ -1,0 +1,17 @@
+services:
+  chrono-isen:
+    build: .
+    container_name: chrono-isen
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ASPNETCORE_URLS: http://0.0.0.0:8787
+      CHRONO_DATA_DIR: /data
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - chrono-isen-data:/data
+
+volumes:
+  chrono-isen-data:

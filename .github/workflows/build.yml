@@ -26,6 +26,9 @@ jobs:
       - name: Tests Core
         run: dotnet run --project SpeedrunLauncher.Tests -c Release
 
+      - name: Tests serveur et bot Discord
+        run: dotnet run --project ChronoIsen.Server -c Release -- self-test
+
       - name: Build Release
         run: dotnet build SpeedrunLauncher.sln -c Release
 
@@ -51,3 +54,12 @@ jobs:
           name: chrono-isen-windows
           path: artifacts/chrono-isen-windows.zip
           if-no-files-found: error
+
+  server-docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      - name: Construire l'image serveur + bot Discord
+        run: docker build -t chrono-isen-server .

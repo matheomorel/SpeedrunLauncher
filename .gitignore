@@ -26,6 +26,8 @@ Desktop.ini
 # Local config / secrets
 .env
 *.env
+!.env.example
+data/
 event.json
 profile.json
 settings.json

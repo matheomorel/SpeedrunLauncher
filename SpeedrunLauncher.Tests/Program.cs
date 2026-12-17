@@ -478,6 +478,32 @@ try
         discordRetryHandler.PartAttempts.Values.Sum() == uploadsBeforeDiscordRetry &&
         discordRetryHandler.DiscordAttempts == 2);
 
+    // Bot Discord côté serveur : aucun webhook participant nécessaire.
+    var botRecord = new RunRecord
+    {
+        Username = "BotServer",
+        CategoryId = "any-set-seed",
+        CategoryName = "Any% Set Seed",
+        Seed = "123",
+        StartedAt = now.AddMinutes(-10),
+        EndedAt = now,
+        FinalTimeMilliseconds = 600000,
+        Status = RunStatus.Finished,
+        ConvertedRecording = submissionVideo
+    };
+    var botQueue = new SubmissionQueue(Path.Combine(root, "submission-bot.json"));
+    var botJob = botQueue.Enqueue(botRecord);
+    var botHandler = new FakeSubmissionHandler { DiscordHandledByServer = true };
+    using var botHttp = new HttpClient(botHandler) { Timeout = Timeout.InfiniteTimeSpan };
+    var botService = new RecordingSubmissionService(
+        botHttp, botQueue,
+        new SubmissionClientOptions { DelayAsync = (_, _) => Task.CompletedTask });
+    var botOutcome = await botService.ProcessAsync(
+        botRecord, botJob, "https://api.example.test", "code-test", null);
+    Check("bot Discord serveur : envoi sans webhook participant",
+        botOutcome.FullyDelivered && botHandler.DiscordAttempts == 0 &&
+        botRecord.DiscordNotificationStatus == DiscordNotificationStatus.Sent);
+
     Console.WriteLine($"\n{passed} tests réussis, {failures.Count} échec(s).");
     return failures.Count == 0 ? 0 : 1;
 }
@@ -490,6 +516,7 @@ sealed class FakeSubmissionHandler : HttpMessageHandler
 {
     public bool FailFirstPartOnce { get; set; }
     public bool FailDiscord { get; set; }
+    public bool DiscordHandledByServer { get; set; }
     public string? ApiAuthorization { get; private set; }
     public string? IdempotencyKey { get; private set; }
     public bool StorageAuthorizationSeen { get; private set; }
@@ -534,7 +561,10 @@ sealed class FakeSubmissionHandler : HttpMessageHandler
                   "submissionId": "sub-1",
                   "status": "submitted",
                   "viewUrl": "https://videos.example.test/watch/sub-1",
-                  "submittedAt": "2026-12-17T08:00:00+01:00"
+                  "submittedAt": "2026-12-17T08:00:00+01:00",
+                  "discordHandledByServer": """ + (DiscordHandledByServer ? "true" : "false") + """,
+                  "discordStatus": "pending",
+                  "discordMessageId": null
                 }
                 """);
         }

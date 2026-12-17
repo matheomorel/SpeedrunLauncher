@@ -10,7 +10,7 @@
     <ApplicationIcon>logo.ico</ApplicationIcon>
     <Product>Chrono ISEN</Product>
     <AssemblyTitle>Chrono ISEN</AssemblyTitle>
-    <Version>2.2.0</Version>
+    <Version>2.3.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CmlLib.Core" Version="4.1.0" />

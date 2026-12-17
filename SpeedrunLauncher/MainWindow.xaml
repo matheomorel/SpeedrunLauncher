@@ -240,7 +240,7 @@
                                    FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
                         <TextBlock Grid.Row="0" Grid.Column="2" Text="CODE PARTICIPANT"
                                    FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
-                        <TextBlock Grid.Row="0" Grid.Column="4" Text="WEBHOOK DISCORD"
+                        <TextBlock Grid.Row="0" Grid.Column="4" Text="WEBHOOK DISCORD (OPTIONNEL)"
                                    FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
                         <TextBox x:Name="SubmissionApiUrlBox" Grid.Row="1" Grid.Column="0"
                                  Height="36" Margin="0,7,0,0" Padding="9,7" FontSize="12"

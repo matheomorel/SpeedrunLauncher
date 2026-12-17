@@ -4,9 +4,10 @@ Ce document décrit le contrat serveur attendu par le launcher pour envoyer
 automatiquement l'enregistrement compressé d'une run terminée, puis publier
 sur Discord un message contenant le lien de la vidéo, la personne et le temps.
 
-Le launcher est prêt côté client. Le serveur, le stockage et, plus tard, le bot
-Discord restent à brancher côté organisateur. Aucun secret de stockage ne doit
-être intégré au launcher ou distribué aux participants.
+Le launcher, le serveur, le stockage privé local et le bot Discord sont
+implémentés dans ce dépôt. L'organisateur doit encore déployer le serveur en
+HTTPS et renseigner ses secrets Discord côté serveur uniquement. Aucun secret
+de stockage ou token Discord ne doit être intégré au launcher.
 
 ## Flux
 
@@ -22,8 +23,8 @@ Discord restent à brancher côté organisateur. Aucun secret de stockage ne doi
 8. Il appelle `POST /v1/submissions/{submissionId}/complete`.
 9. Le serveur vérifie les parties, la taille et le SHA-256, finalise l'objet
    et renvoie un lien de visionnage.
-10. Le launcher publie le message Discord par webhook : lien, personne, temps,
-    catégorie, seed et statut « En attente de validation ».
+10. Le bot Discord côté serveur publie le message de validation : lien,
+    personne, temps, catégorie, seed, statut et boutons Valider/Refuser.
 
 Si le launcher se ferme pendant l'upload, les parties terminées sont déjà
 persistées localement. Au redémarrage, l'appel idempotent à
@@ -31,8 +32,8 @@ persistées localement. Au redémarrage, l'appel idempotent à
 `uploadId`, la même taille de partie et des URLs fraîches pour les parties
 manquantes.
 
-Si Discord échoue après la réception de la vidéo, le launcher réessaie
-uniquement le message Discord. Il ne réupload pas la vidéo.
+Si Discord échoue après la réception de la vidéo, le serveur réessaie la
+publication du message. La vidéo n'est jamais réuploadée.
 
 ## Configuration côté launcher
 
@@ -43,19 +44,17 @@ Dans l'onglet **Tentatives** :
 - **Code participant** : code unique remis au participant. Il est stocké
   localement protégé par DPAPI CurrentUser dans `submission-code.dpapi`,
   jamais en clair dans `settings.json`.
-- **Webhook Discord** : webhook du salon privé de validation. Il est stocké
-  dans `event.json`, comme la configuration d'événement existante.
+- **Webhook Discord (optionnel)** : secours seulement si le bot serveur n'est
+  pas configuré. Avec le bot, laisser ce champ vide.
 - **Envoi auto** : activé par défaut. Quand il est désactivé, le bouton
   **ENVOYER** de chaque tentative reste disponible.
 
 Tant qu'un élément manque, les tentatives restent en file. Elles partent dès
 que la configuration est complétée.
 
-> Sécurité du webhook : un webhook présent sur le PC d'un participant peut
-> être extrait par ce participant. Utiliser un salon privé dédié, ne pas
-> donner de permissions sensibles au webhook et le régénérer après
-> l'événement. À terme, le bot Discord côté serveur pourra publier le message
-> à la place du launcher ; ce n'est pas encore implémenté.
+> Le bot Discord côté serveur est la voie normale : aucun webhook ni token
+> Discord n'est présent sur le PC des participants. Le webhook optionnel du
+> launcher ne sert qu'en secours et peut être extrait par le participant.
 
 ## Authentification
 
@@ -63,7 +62,7 @@ Toutes les requêtes vers l'API portent :
 
 ```http
 Authorization: Bearer <code-participant>
-X-Chrono-Client: ChronoISEN/2.2.0
+X-Chrono-Client: ChronoISEN/2.3.0
 Idempotency-Key: <run-id>:<sha256-video>
 ```
 
@@ -84,7 +83,7 @@ Corps envoyé par le launcher :
 
 ```json
 {
-  "client": "ChronoISEN/2.2.0",
+  "client": "ChronoISEN/2.3.0",
   "preferredPartSizeBytes": 16777216,
   "run": {
     "id": "identifiant-local-de-la-run",
@@ -271,11 +270,8 @@ Prévoir dès le départ :
 - quotas par participant pour éviter qu'un code divulgué remplisse le
   stockage.
 
-## Ce qui reste hors launcher
+## Déploiement
 
-- Déployer l'API et le stockage privé.
-- Générer et distribuer les codes participants.
-- Créer le salon Discord privé et son webhook.
-- Plus tard, seulement quand l'organisateur le demandera : bot Discord pour
-  publier les messages, gérer les validations et remplacer le webhook côté
-  launcher.
+Le serveur fourni dans `ChronoIsen.Server` implémente ce contrat avec un
+stockage local privé. Le bot Discord publie les validations et le classement.
+Procédure complète : `DISCORD_BOT.md`.

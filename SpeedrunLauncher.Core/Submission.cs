@@ -262,6 +262,9 @@ public sealed class SubmissionUploadResult
     public DateTimeOffset SubmittedAt { get; init; }
     public required string Sha256 { get; init; }
     public long SizeBytes { get; init; }
+    public bool DiscordHandledByServer { get; init; }
+    public string? DiscordStatus { get; init; }
+    public string? DiscordMessageId { get; init; }
 }
 
 /// <summary>
@@ -340,7 +343,9 @@ public sealed class RecordingSubmissionClient
         if (IsSubmittedStatus(initiate.Status))
         {
             return CompleteJobFromServer(record, job, queue, initiate.SubmissionId,
-                initiate.ViewUrl, initiate.SubmittedAt, progress);
+                initiate.ViewUrl, initiate.SubmittedAt, progress,
+                initiate.DiscordHandledByServer, initiate.DiscordStatus,
+                initiate.DiscordMessageId);
         }
 
         if (string.IsNullOrWhiteSpace(initiate.SubmissionId) ||
@@ -419,7 +424,9 @@ public sealed class RecordingSubmissionClient
         }
         return CompleteJobFromServer(record, job, queue,
             string.IsNullOrWhiteSpace(complete.SubmissionId) ? job.SubmissionId : complete.SubmissionId,
-            complete.ViewUrl, complete.SubmittedAt, progress);
+            complete.ViewUrl, complete.SubmittedAt, progress,
+            complete.DiscordHandledByServer, complete.DiscordStatus,
+            complete.DiscordMessageId);
     }
 
     private SubmissionUploadResult CompleteJobFromServer(
@@ -429,7 +436,10 @@ public sealed class RecordingSubmissionClient
         string? submissionId,
         string? viewUrl,
         DateTimeOffset? submittedAt,
-        IProgress<SubmissionProgress>? progress)
+        IProgress<SubmissionProgress>? progress,
+        bool discordHandledByServer = false,
+        string? discordStatus = null,
+        string? discordMessageId = null)
     {
         if (string.IsNullOrWhiteSpace(submissionId))
             throw new SubmissionException("L'API n'a pas renvoyé d'identifiant de soumission.");
@@ -454,7 +464,10 @@ public sealed class RecordingSubmissionClient
             ViewUrl = job.ViewUrl,
             SubmittedAt = job.SubmittedAt.Value,
             Sha256 = job.Sha256 ?? "",
-            SizeBytes = job.SizeBytes
+            SizeBytes = job.SizeBytes,
+            DiscordHandledByServer = discordHandledByServer,
+            DiscordStatus = discordStatus,
+            DiscordMessageId = discordMessageId
         };
     }
 
@@ -463,7 +476,7 @@ public sealed class RecordingSubmissionClient
     {
         var payload = new
         {
-            client = "ChronoISEN/2.2.0",
+            client = "ChronoISEN/2.3.0",
             preferredPartSizeBytes = _options.PreferredPartSizeBytes,
             run = new
             {
@@ -565,7 +578,7 @@ public sealed class RecordingSubmissionClient
     private void AddApiHeaders(HttpRequestMessage request, SubmissionJob job)
     {
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _participantCode);
-        request.Headers.TryAddWithoutValidation("X-Chrono-Client", "ChronoISEN/2.2.0");
+        request.Headers.TryAddWithoutValidation("X-Chrono-Client", "ChronoISEN/2.3.0");
         if (!string.IsNullOrWhiteSpace(job.Sha256))
         {
             request.Headers.TryAddWithoutValidation(
@@ -788,6 +801,9 @@ public sealed class RecordingSubmissionClient
         public List<SubmissionPartReceipt>? CompletedParts { get; set; }
         public string? ViewUrl { get; set; }
         public DateTimeOffset? SubmittedAt { get; set; }
+        public bool DiscordHandledByServer { get; set; }
+        public string? DiscordStatus { get; set; }
+        public string? DiscordMessageId { get; set; }
     }
 
     private sealed class InitiatePartDto
@@ -803,6 +819,9 @@ public sealed class RecordingSubmissionClient
         public string? Status { get; set; }
         public string? ViewUrl { get; set; }
         public DateTimeOffset? SubmittedAt { get; set; }
+        public bool DiscordHandledByServer { get; set; }
+        public string? DiscordStatus { get; set; }
+        public string? DiscordMessageId { get; set; }
     }
 }
 
@@ -1060,6 +1079,28 @@ public sealed class RecordingSubmissionService
                 Job = job,
                 Upload = upload,
                 DiscordMessageId = job.DiscordMessageId
+            };
+        }
+
+        if (upload.DiscordHandledByServer)
+        {
+            job.DiscordStatus = "sent";
+            job.DiscordMessageId = upload.DiscordMessageId;
+            job.DiscordSentAt = DateTimeOffset.Now;
+            job.DiscordError = null;
+            job.NextRetryAt = null;
+            _queue.Update(job);
+            record.DiscordNotificationStatus = DiscordNotificationStatus.Sent;
+            record.DiscordMessageId = upload.DiscordMessageId;
+            record.DiscordNotificationSentAt = job.DiscordSentAt;
+            record.DiscordNotificationError = null;
+            progress?.Report(new SubmissionProgress(record.Id, job.SizeBytes, job.SizeBytes,
+                "Lien transmis au bot Discord"));
+            return new SubmissionOutcome
+            {
+                Job = job,
+                Upload = upload,
+                DiscordMessageId = upload.DiscordMessageId
             };
         }
 

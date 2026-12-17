@@ -1355,13 +1355,11 @@ public partial class MainWindow : Window
             missing.Add("API d'envoi");
         if (!File.Exists(_paths.ProtectedSubmissionCodeFile))
             missing.Add("code participant");
-        if (!Validation.IsDiscordWebhook(_eventConfig.DiscordWebhook))
-            missing.Add("webhook Discord");
 
         SubmissionConfigStatusText.Text = missing.Count == 0
             ? _settings.AutoSubmitFinishedRuns
-                ? "Envoi automatique prêt : après conversion, la vidéo part toute seule, puis le lien, la personne et le temps sont publiés sur Discord. Code participant enregistré et protégé par Windows (DPAPI) ; laisser le champ vide pour le conserver."
-                : "Envoi configuré, mais automatique désactivé : utiliser ENVOYER dans la liste. Code participant enregistré et protégé par Windows (DPAPI) ; laisser le champ vide pour le conserver."
+                ? "Envoi automatique prêt : après conversion, la vidéo part toute seule, puis le bot Discord publie le lien, la personne et le temps. Webhook seulement en secours si le bot serveur n'est pas configuré. Code participant protégé par Windows (DPAPI) ; laisser le champ vide pour le conserver."
+                : "Envoi configuré, mais automatique désactivé : utiliser ENVOYER dans la liste. Le bot Discord publiera le lien après réception. Code participant protégé par Windows (DPAPI) ; laisser le champ vide pour le conserver."
             : "Envoi en attente de configuration : " + string.Join(", ", missing) +
               ". Les tentatives terminées restent en file et partiront dès que tout sera renseigné.";
     }
@@ -1525,8 +1523,7 @@ public partial class MainWindow : Window
                 }
 
                 if (!Validation.IsValidSubmissionApiUrl(_eventConfig.SubmissionApiUrl) ||
-                    string.IsNullOrWhiteSpace(participantCode) ||
-                    !Validation.IsDiscordWebhook(_eventConfig.DiscordWebhook))
+                    string.IsNullOrWhiteSpace(participantCode))
                 {
                     await Dispatcher.InvokeAsync(() =>
                     {

@@ -13,7 +13,8 @@ public sealed class LauncherSettings
     /// <summary>
     /// Envoi automatique de l'enregistrement compressé dès qu'une run
     /// terminée est convertie. L'envoi reste en file tant que l'API, le code
-    /// participant ou le webhook Discord ne sont pas configurés.
+    /// participant ne sont pas configurés. Le bot Discord côté serveur
+    /// publie ensuite le lien ; le webhook n'est qu'un secours optionnel.
     /// </summary>
     public bool AutoSubmitFinishedRuns { get; set; } = true;
     public RecordingSettings Recording { get; set; } = new();
