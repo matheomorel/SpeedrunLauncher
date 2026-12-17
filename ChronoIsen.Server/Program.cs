@@ -556,12 +556,16 @@ static IResult? ValidateInitiate(InitiateRequest body, ServerOptions options)
     {
         return Error(400, "run_invalid", "Métadonnées de run invalides.");
     }
-    if (!string.Equals(run.Status, "Finished", StringComparison.OrdinalIgnoreCase) ||
+    var acceptedStatuses = new[]
+    {
+        "Finished", "Stopped", "GameClosed", "Abandoned", "Crashed", "Interrupted"
+    };
+    if (!acceptedStatuses.Contains(run.Status, StringComparer.OrdinalIgnoreCase) ||
         run.FinalTimeMilliseconds <= 0 ||
         run.FinalTimeMilliseconds > 24L * 60 * 60 * 1000)
     {
         return Error(400, "run_not_finished",
-            "Seule une run terminée avec un temps cohérent peut être soumise.");
+            "Cette tentative n'a pas de temps du timer en jeu cohérent à soumettre.");
     }
     if (file.SizeBytes <= 0 || file.SizeBytes > options.MaxFileBytes)
         return Error(413, "file_too_large", "Enregistrement absent ou trop volumineux.");

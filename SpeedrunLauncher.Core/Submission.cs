@@ -268,7 +268,7 @@ public sealed class SubmissionUploadResult
 }
 
 /// <summary>
-/// Client d'envoi automatique d'un enregistrement compressé.
+/// Client d'envoi manuel d'un enregistrement compressé.
 ///
 /// Protocole attendu côté serveur (voir SUBMISSION_API.md) :
 /// POST /v1/submissions (idempotent) renvoie un uploadId, une taille de
@@ -320,9 +320,13 @@ public sealed class RecordingSubmissionClient
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(queue);
-        if (record.Status != RunStatus.Finished || record.FinalTimeMilliseconds is null)
+        var officialTime = record.InGameTimerMilliseconds is > 0
+            ? record.InGameTimerMilliseconds
+            : record.FinalTimeMilliseconds;
+        if (record.Status is RunStatus.Recording or RunStatus.Converting or
+                RunStatus.ConversionFailed || officialTime is null or <= 0)
             throw new SubmissionException(
-                "Seule une run terminée avec un temps final peut être envoyée pour validation.");
+                "Cette tentative n'a pas encore de temps du timer en jeu à envoyer.");
         if (!OriginalRecordingCleanup.IsVerifiedConvertedFile(job.FilePath))
             throw new SubmissionException(
                 "La vidéo compressée est absente ou vide : envoi impossible.");
@@ -476,7 +480,7 @@ public sealed class RecordingSubmissionClient
     {
         var payload = new
         {
-            client = "ChronoISEN/2.3.0",
+            client = "ChronoISEN/2.4.0",
             preferredPartSizeBytes = _options.PreferredPartSizeBytes,
             run = new
             {
@@ -489,14 +493,9 @@ public sealed class RecordingSubmissionClient
                 worldName = record.WorldName,
                 startedAt = record.StartedAt,
                 endedAt = record.EndedAt,
-                finalTimeMilliseconds = record.FinalTimeMilliseconds,
+                finalTimeMilliseconds = record.InGameTimerMilliseconds is > 0 ? record.InGameTimerMilliseconds : record.FinalTimeMilliseconds,
                 status = record.Status.ToString(),
-                splits = record.Splits.Select(split => new
-                {
-                    name = split.Name,
-                    elapsedMilliseconds = split.ElapsedMilliseconds,
-                    at = split.At
-                }).ToArray()
+                splits = Array.Empty<object>()
             },
             file = new
             {
@@ -578,7 +577,7 @@ public sealed class RecordingSubmissionClient
     private void AddApiHeaders(HttpRequestMessage request, SubmissionJob job)
     {
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _participantCode);
-        request.Headers.TryAddWithoutValidation("X-Chrono-Client", "ChronoISEN/2.3.0");
+        request.Headers.TryAddWithoutValidation("X-Chrono-Client", "ChronoISEN/2.4.0");
         if (!string.IsNullOrWhiteSpace(job.Sha256))
         {
             request.Headers.TryAddWithoutValidation(
@@ -840,9 +839,12 @@ public static class DiscordSubmissionNotifier
     public static object BuildPayload(RunRecord record, SubmissionUploadResult result)
     {
         var username = string.IsNullOrWhiteSpace(record.Username) ? "Participant" : record.Username.Trim();
-        var time = record.FinalTime is null
+        var officialTime = record.InGameTimerMilliseconds is > 0
+            ? TimeSpan.FromMilliseconds(record.InGameTimerMilliseconds.Value)
+            : record.FinalTime;
+        var time = officialTime is null
             ? "—"
-            : RunSession.FormatTime(record.FinalTime.Value);
+            : RunSession.FormatTime(officialTime.Value);
         var category = string.IsNullOrWhiteSpace(record.CategoryName)
             ? record.CategoryId
             : record.CategoryName;
@@ -867,7 +869,7 @@ public static class DiscordSubmissionNotifier
                         new { name = "Enregistrement", value = $"[Ouvrir la vidéo]({result.ViewUrl})", inline = false },
                         new { name = "ID de soumission", value = result.SubmissionId, inline = false }
                     },
-                    footer = new { text = "Chrono ISEN · envoi automatique depuis le launcher" },
+                    footer = new { text = "Chrono ISEN · envoi manuel depuis le launcher" },
                     timestamp = result.SubmittedAt.ToString("O")
                 }
             }

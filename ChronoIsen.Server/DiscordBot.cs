@@ -305,7 +305,7 @@ public sealed class DiscordBotService : BackgroundService
                     ["fields"] = fields,
                     ["footer"] = new JsonObject
                     {
-                        ["text"] = "Chrono ISEN · envoi automatique depuis le launcher"
+                        ["text"] = "Chrono ISEN · envoi manuel depuis le launcher"
                     },
                     ["timestamp"] = (submission.SubmittedAt ?? submission.CreatedAt).ToString("O")
                 }

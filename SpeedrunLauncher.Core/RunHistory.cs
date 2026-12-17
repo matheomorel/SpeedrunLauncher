@@ -10,7 +10,8 @@ public enum RunStatus
     Interrupted,
     Converting,
     Converted,
-    ConversionFailed
+    ConversionFailed,
+    Stopped
 }
 
 public sealed class RunSplit
@@ -32,15 +33,16 @@ public sealed class RunRecord
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset? EndedAt { get; set; }
     public long? FinalTimeMilliseconds { get; set; }
+    public long? InGameTimerMilliseconds { get; set; }
     public RunStatus Status { get; set; } = RunStatus.Recording;
     public List<RunSplit> Splits { get; set; } = new();
     public string? OriginalRecording { get; set; }
     public string? ConvertedRecording { get; set; }
     /// <summary>
-    /// Vrai quand l'enregistrement original non compressé a été supprimé
-    /// après une conversion 720p30 réussie et vérifiée (voir
+    /// Vrai quand l'enregistrement original non compressÃ© a Ã©tÃ© supprimÃ©
+    /// aprÃ¨s une conversion 720p30 rÃ©ussie et vÃ©rifiÃ©e (voir
     /// <see cref="OriginalRecordingCleanup"/>). Dans ce cas
-    /// <see cref="OriginalRecording"/> est vidé pour qu'aucune interface ne
+    /// <see cref="OriginalRecording"/> est vidÃ© pour qu'aucune interface ne
     /// tente d'ouvrir le fichier disparu.
     /// </summary>
     public bool OriginalRecordingDeleted { get; set; }
@@ -48,7 +50,7 @@ public sealed class RunRecord
     public string? MetadataFile { get; set; }
     public string? Notes { get; set; }
 
-    // Envoi automatique de l'enregistrement compressé pour validation.
+    // Envoi automatique de l'enregistrement compressÃ© pour validation.
     public SubmissionStatus SubmissionStatus { get; set; } = SubmissionStatus.NotSubmitted;
     public string? SubmissionId { get; set; }
     public string? SubmissionUrl { get; set; }
@@ -110,7 +112,7 @@ public sealed class RunHistoryStore
         lock (_lock)
         {
             return _records
-                .Where(r => r.Status == RunStatus.Finished &&
+                .Where(r => r.Status is RunStatus.Finished or RunStatus.Stopped or RunStatus.GameClosed &&
                             r.FinalTimeMilliseconds is not null &&
                             r.CategoryId.Equals(categoryId, StringComparison.OrdinalIgnoreCase) &&
                             r.Seed == seed)
@@ -129,7 +131,7 @@ public sealed class RunHistoryStore
                 record.Status = RunStatus.Interrupted;
                 record.EndedAt ??= DateTimeOffset.Now;
                 record.Notes = string.IsNullOrWhiteSpace(record.Notes)
-                    ? "Run retrouvée interrompue au redémarrage du launcher."
+                    ? "Run retrouvÃ©e interrompue au redÃ©marrage du launcher."
                     : record.Notes;
                 changed++;
             }
@@ -139,9 +141,9 @@ public sealed class RunHistoryStore
     }
 
     /// <summary>
-    /// Balayage au démarrage : supprime l'original non compressé des runs déjà
-    /// converties et vérifiées dont l'original traîne encore, met à jour
-    /// l'historique et le persiste si quelque chose a changé. Passer les jobs
+    /// Balayage au dÃ©marrage : supprime l'original non compressÃ© des runs dÃ©jÃ 
+    /// converties et vÃ©rifiÃ©es dont l'original traÃ®ne encore, met Ã  jour
+    /// l'historique et le persiste si quelque chose a changÃ©. Passer les jobs
     /// de <see cref="ConversionQueue"/> pour ne jamais toucher une conversion
     /// queued/running/failed. Voir <see cref="OriginalRecordingCleanup"/>.
     /// </summary>
@@ -175,18 +177,14 @@ public sealed class RunSession
     public bool IsActive => Record.Status == RunStatus.Recording;
     public TimeSpan Elapsed => (Record.EndedAt ?? _clock()) - Record.StartedAt;
 
-    public RunSplit AddSplit(string name)
+    /// <summary>Temps officiel rapportÃ© par le timer HUD en jeu.</summary>
+    public void ReportInGameTimer(long? elapsedMilliseconds)
     {
-        EnsureActive();
-        var now = _clock();
-        var split = new RunSplit
-        {
-            Name = string.IsNullOrWhiteSpace(name) ? $"Split {Record.Splits.Count + 1}" : name.Trim(),
-            At = now,
-            ElapsedMilliseconds = (long)(now - Record.StartedAt).TotalMilliseconds
-        };
-        Record.Splits.Add(split);
-        return split;
+        if (elapsedMilliseconds is null or < 0) return;
+        Record.InGameTimerMilliseconds = Math.Max(
+            Record.InGameTimerMilliseconds ?? 0, elapsedMilliseconds.Value);
+        if (!IsActive && Record.InGameTimerMilliseconds > 0)
+            Record.FinalTimeMilliseconds = Record.InGameTimerMilliseconds;
     }
 
     public RunRecord Finish(long? reportedElapsedMilliseconds = null) =>
@@ -198,8 +196,12 @@ public sealed class RunSession
     public RunRecord ClassifyGameExit(int exitCode)
     {
         if (!IsActive) return Record;
-        return Complete(exitCode == 0 ? RunStatus.GameClosed : RunStatus.Crashed);
+        return Complete(exitCode == 0 ? RunStatus.GameClosed : RunStatus.Crashed,
+            Record.InGameTimerMilliseconds);
     }
+
+    public RunRecord Stop(long? reportedElapsedMilliseconds = null) =>
+        Complete(RunStatus.Stopped, reportedElapsedMilliseconds);
 
     private RunRecord Complete(RunStatus status, long? reportedElapsedMilliseconds = null)
     {
@@ -207,8 +209,12 @@ public sealed class RunSession
         var now = _clock();
         Record.EndedAt = now;
         Record.Status = status;
-        Record.FinalTimeMilliseconds = reportedElapsedMilliseconds is > 0
-            ? reportedElapsedMilliseconds.Value
+        if (reportedElapsedMilliseconds is >= 0)
+            ReportInGameTimer(reportedElapsedMilliseconds);
+        // Le temps officiel est celui du timer en jeu, jamais la durÃ©e vidÃ©o
+        // ni le temps mural du launcher quand le timer a rapportÃ© une valeur.
+        Record.FinalTimeMilliseconds = Record.InGameTimerMilliseconds is > 0
+            ? Record.InGameTimerMilliseconds
             : Math.Max(0, (long)(now - Record.StartedAt).TotalMilliseconds);
         return Record;
     }

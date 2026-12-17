@@ -37,6 +37,7 @@ public abstract class HudTimerMixin {
         }
         long now = System.nanoTime();
         timer.startIfArmed(now);
+        RunLaunchState.reportTimerIfDue(now);
         if (((Hud) (Object) this).isHidden()) {
             return;
         }

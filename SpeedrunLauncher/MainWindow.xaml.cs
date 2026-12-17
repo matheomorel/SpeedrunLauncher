@@ -129,7 +129,6 @@ public partial class MainWindow : Window
         RamBox.Text = _settings.MaximumRamMb.ToString(CultureInfo.InvariantCulture);
         ResolutionBox.Text = $"{_settings.ScreenWidth}x{_settings.ScreenHeight}";
         FpsBox.Text = _settings.Recording.Fps.ToString(CultureInfo.InvariantCulture);
-        AutoSubmitCheckBox.IsChecked = _settings.AutoSubmitFinishedRuns;
     }
 
     private bool TryReadSettingsFromUi(out string error)
@@ -159,7 +158,7 @@ public partial class MainWindow : Window
         _settings.ScreenWidth = width;
         _settings.ScreenHeight = height;
         _settings.Recording.Fps = fps;
-        _settings.AutoSubmitFinishedRuns = AutoSubmitCheckBox.IsChecked == true;
+        _settings.AutoSubmitFinishedRuns = false;
         _settings.SelectedCategoryId = SelectedCategory().Id;
         _settings.Normalized();
         JsonStore.Save(_paths.SettingsFile, _settings);
@@ -203,6 +202,59 @@ public partial class MainWindow : Window
         {
             MessageBox.Show(ex.Message, "Importation du skin",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void SyncSkin_Click(object sender, RoutedEventArgs e)
+    {
+        SyncSkinButton.IsEnabled = false;
+        try
+        {
+            await SynchronizeSkinAsync(UsernameBox.Text.Trim(), showErrors: true);
+        }
+        finally
+        {
+            SyncSkinButton.IsEnabled = true;
+        }
+    }
+
+    private async Task<bool> SynchronizeSkinAsync(string username, bool showErrors)
+    {
+        try
+        {
+            SkinStatus.Text = $"Synchronisation du skin de {username}...";
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var png = await MinecraftSkinSync.DownloadSkinPngAsync(
+                FabricHttpClient, username, timeout.Token);
+            var temp = _paths.SkinFile + ".tmp-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                await File.WriteAllBytesAsync(temp, png, timeout.Token);
+                Validation.ValidateSkinPng(temp);
+                File.Move(temp, _paths.SkinFile, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            }
+            _skinPath = _paths.SkinFile;
+            SkinResourcePack.Install(_skinPath, _paths.InstanceDirectory);
+            ShowSkinPreview(_skinPath);
+            SkinStatus.Text = $"Skin synchronisé depuis le pseudo {username}";
+            StatusText.Text = "Skin synchronisé et appliqué à l'instance";
+            SaveProfile();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            SkinStatus.Text = _skinPath is not null && File.Exists(_skinPath)
+                ? "Synchronisation impossible · skin local conservé"
+                : "Synchronisation impossible · aucun skin local";
+            StatusText.Text = "Skin non synchronisé : " + ex.Message;
+            if (showErrors)
+                MessageBox.Show(ex.Message, "Synchronisation du skin",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
         }
     }
 
@@ -311,6 +363,7 @@ public partial class MainWindow : Window
             _instanceModsInstalled = true; // avant : nettoyer aussi un échec partiel
             _packManifest = EncryptedModPack.InstallToInstance(
                 _paths.EncryptedPackFile, LoadOrCreatePackKey(), _paths.InstanceModsDirectory);
+            await SynchronizeSkinAsync(username, showErrors: false);
             if (_skinPath is not null && File.Exists(_skinPath))
                 SkinResourcePack.Install(_skinPath, _paths.InstanceDirectory);
 
@@ -376,13 +429,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void Finish_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_runActive || _session is null) return;
-        _session.Finish();
-        await CompleteRunAsync();
-    }
-
     private async void Abandon_Click(object sender, RoutedEventArgs e)
     {
         if (!_runActive || _session is null) return;
@@ -390,13 +436,6 @@ public partial class MainWindow : Window
         await CompleteRunAsync();
     }
 
-    private void Split_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_runActive || _session is null) return;
-        var split = _session.AddSplit($"Split {_session.Record.Splits.Count + 1}");
-        _history.Update(_session.Record);
-        StatusText.Text = $"{split.Name} · {RunSession.FormatTime(TimeSpan.FromMilliseconds(split.ElapsedMilliseconds))}";
-    }
 
     /// <summary>
     /// Pack officiel chiffré : aucun jar en clair n'est livré ni conservé dans le
@@ -415,6 +454,29 @@ public partial class MainWindow : Window
     {
         Directory.CreateDirectory(_paths.PackDirectory);
         string? bundledPackProblem = null;
+
+        // Mise à jour installée : si l'installeur fournit une nouvelle version
+        // du pack (mods/pack-version.txt + jars sources), régénérer le pack
+        // chiffré local pour que le mod en jeu soit bien celui de cette version.
+        var bundledVersionFile = Path.Combine(
+            AppContext.BaseDirectory, "mods", "pack-version.txt");
+        var localVersionFile = Path.Combine(_paths.PackDirectory, "pack-version.txt");
+        if (File.Exists(bundledVersionFile) &&
+            File.Exists(Path.Combine(AppContext.BaseDirectory, "mods", MenuModFileName)) &&
+            File.Exists(Path.Combine(AppContext.BaseDirectory, "mods", TimerModFileName)))
+        {
+            var bundledVersion = File.ReadAllText(bundledVersionFile).Trim();
+            var localVersion = File.Exists(localVersionFile)
+                ? File.ReadAllText(localVersionFile).Trim()
+                : "";
+            if (!string.Equals(bundledVersion, localVersion, StringComparison.Ordinal) &&
+                File.Exists(_paths.EncryptedPackFile))
+            {
+                var backup = _paths.EncryptedPackFile + ".bak-" +
+                             DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                File.Move(_paths.EncryptedPackFile, backup, overwrite: false);
+            }
+        }
 
         if (!File.Exists(_paths.EncryptedPackFile))
         {
@@ -437,6 +499,7 @@ public partial class MainWindow : Window
                         File.Copy(bundled, _paths.EncryptedPackFile, overwrite: false);
                         _packManifest = bundledManifest;
                         DeleteClearPackJars(bundledManifest);
+                        WritePackVersionMarker();
                         return bundledManifest;
                     }
                     catch (Exception ex) when (ex is EncryptedPackException or IOException)
@@ -470,6 +533,7 @@ public partial class MainWindow : Window
             }
             _packManifest = manifest;
             DeleteClearPackJars(manifest);
+            WritePackVersionMarker();
             return manifest;
         }
 
@@ -534,6 +598,7 @@ public partial class MainWindow : Window
             var verified = EncryptedModPack.Verify(_paths.EncryptedPackFile, key);
             _packManifest = verified;
             DeleteClearPackJars(verified);
+            WritePackVersionMarker();
             return verified;
         }
         finally
@@ -544,6 +609,21 @@ public partial class MainWindow : Window
             }
             catch { /* dossier temporaire, best-effort */ }
         }
+    }
+
+    private void WritePackVersionMarker()
+    {
+        try
+        {
+            var bundledVersionFile = Path.Combine(
+                AppContext.BaseDirectory, "mods", "pack-version.txt");
+            if (!File.Exists(bundledVersionFile)) return;
+            Directory.CreateDirectory(_paths.PackDirectory);
+            File.WriteAllText(
+                Path.Combine(_paths.PackDirectory, "pack-version.txt"),
+                File.ReadAllText(bundledVersionFile).Trim());
+        }
+        catch { /* le pack chiffré reste utilisable sans marqueur */ }
     }
 
     private static string? FindBundledPack() => new[]
@@ -785,6 +865,16 @@ public partial class MainWindow : Window
                 _session.Finish(signal.ElapsedMilliseconds);
                 await CompleteRunAsync();
                 return true;
+            case RunSignalEvent.Timer:
+                if (_session is null) return false;
+                _session.ReportInGameTimer(signal.ElapsedMilliseconds);
+                _history.Update(_session.Record);
+                return true;
+            case RunSignalEvent.Stop:
+                if (_session is null) return false;
+                _session.Stop(signal.ElapsedMilliseconds);
+                await CompleteRunAsync();
+                return true;
             case RunSignalEvent.Abandon:
             case RunSignalEvent.Reset:
                 if (_session is null) return false;
@@ -830,9 +920,7 @@ public partial class MainWindow : Window
             record.OriginalRecording = _originalRecording;
             _history.Update(record);
             _runActive = true;
-            FinishButton.Visibility = Visibility.Visible;
             AbandonButton.Visibility = Visibility.Visible;
-            SplitButton.Visibility = Visibility.Visible;
             StatusText.Text = "Run lancée · enregistrement actif";
             RefreshAttempts();
             return true;
@@ -919,9 +1007,7 @@ public partial class MainWindow : Window
     {
         var record = _session?.Record;
         _runActive = false;
-        FinishButton.Visibility = Visibility.Collapsed;
         AbandonButton.Visibility = Visibility.Collapsed;
-        SplitButton.Visibility = Visibility.Collapsed;
         StatusText.Text = "Run terminée · finalisation de la vidéo...";
         try
         {
@@ -1251,12 +1337,7 @@ public partial class MainWindow : Window
                         StatusText.Text = message;
                         RefreshHistoryText();
                         RefreshAttempts();
-                        var convertedRecord = _history.Records.FirstOrDefault(r => r.Id == job.RunId);
-                        if (_settings.AutoSubmitFinishedRuns && convertedRecord is not null)
-                        {
-                            EnqueueSubmission(convertedRecord, forceRetry: false);
-                            _ = ProcessSubmissionQueueAsync();
-                        }
+                        StatusText.Text = message + " · clique ENVOYER dans Tentatives pour l'envoyer";
                     });
                 }
                 catch (Exception ex)
@@ -1323,6 +1404,8 @@ public partial class MainWindow : Window
 
     private static string? FindExecutable(string fileName)
     {
+        var bundled = Path.Combine(AppContext.BaseDirectory, fileName);
+        if (File.Exists(bundled)) return bundled;
         var local = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "SpeedrunLauncher", fileName);
@@ -1337,14 +1420,13 @@ public partial class MainWindow : Window
         return null;
     }
 
-    // ---------- Envoi automatique des enregistrements ----------
+    // ---------- Envoi manuel des enregistrements ----------
 
     private void ApplySubmissionConfigToUi()
     {
         SubmissionApiUrlBox.Text = _eventConfig.SubmissionApiUrl ?? "";
         DiscordWebhookBox.Password = _eventConfig.DiscordWebhook ?? "";
         SubmissionCodeBox.Password = "";
-        AutoSubmitCheckBox.IsChecked = _settings.AutoSubmitFinishedRuns;
         RefreshSubmissionConfigStatus();
     }
 
@@ -1357,11 +1439,9 @@ public partial class MainWindow : Window
             missing.Add("code participant");
 
         SubmissionConfigStatusText.Text = missing.Count == 0
-            ? _settings.AutoSubmitFinishedRuns
-                ? "Envoi automatique prêt : après conversion, la vidéo part toute seule, puis le bot Discord publie le lien, la personne et le temps. Webhook seulement en secours si le bot serveur n'est pas configuré. Code participant protégé par Windows (DPAPI) ; laisser le champ vide pour le conserver."
-                : "Envoi configuré, mais automatique désactivé : utiliser ENVOYER dans la liste. Le bot Discord publiera le lien après réception. Code participant protégé par Windows (DPAPI) ; laisser le champ vide pour le conserver."
+            ? "Envoi manuel prêt : aucune vidéo ne part automatiquement. Clique ENVOYER sur une tentative pour l'envoyer ; le bot Discord publiera ensuite le lien, la personne et le temps du timer en jeu. Code participant protégé par Windows (DPAPI) ; laisser le champ vide pour le conserver."
             : "Envoi en attente de configuration : " + string.Join(", ", missing) +
-              ". Les tentatives terminées restent en file et partiront dès que tout sera renseigné.";
+              ". Aucune vidéo ne partira sans clic ENVOYER.";
     }
 
     private void SaveSubmissionConfig_Click(object sender, RoutedEventArgs e)
@@ -1396,7 +1476,7 @@ public partial class MainWindow : Window
         {
             _eventConfig.SubmissionApiUrl = apiUrl.Length == 0 ? null : apiUrl.TrimEnd('/');
             _eventConfig.DiscordWebhook = webhook.Length == 0 ? null : webhook;
-            _settings.AutoSubmitFinishedRuns = AutoSubmitCheckBox.IsChecked == true;
+            _settings.AutoSubmitFinishedRuns = false;
             if (participantCode.Length > 0)
                 SaveSubmissionCode(participantCode);
             SaveEvent();
@@ -1457,7 +1537,8 @@ public partial class MainWindow : Window
 
     private SubmissionJob? EnqueueSubmission(RunRecord record, bool forceRetry)
     {
-        if (record.Status != RunStatus.Finished ||
+        if (record.Status is RunStatus.Recording or RunStatus.Converting or
+                RunStatus.ConversionFailed ||
             !OriginalRecordingCleanup.IsVerifiedConvertedFile(record.ConvertedRecording))
             return null;
         var job = _submissionQueue.Enqueue(record, forceRetry);
@@ -1483,9 +1564,10 @@ public partial class MainWindow : Window
         if ((sender as System.Windows.Controls.Button)?.DataContext is not AttemptRow row)
             return;
         var record = _history.Records.FirstOrDefault(r => r.Id == row.Record.Id) ?? row.Record;
-        if (record.Status != RunStatus.Finished)
+        if (record.Status is RunStatus.Recording or RunStatus.Converting or
+                RunStatus.ConversionFailed)
         {
-            StatusText.Text = "Seule une run terminée peut être envoyée pour validation.";
+            StatusText.Text = "Attends la fin de la run et de la conversion avant d'envoyer.";
             return;
         }
         if (!OriginalRecordingCleanup.IsVerifiedConvertedFile(record.ConvertedRecording))
@@ -1888,15 +1970,15 @@ public partial class MainWindow : Window
                 RunStatus.Converting => "Conversion…",
                 RunStatus.Converted => "Convertie",
                 RunStatus.ConversionFailed => "Conversion échouée",
+                RunStatus.Stopped => "Arrêtée",
                 _ => record.Status.ToString()
             };
-            TimeText = record.FinalTime is null
+            var officialTime = record.InGameTimerMilliseconds is > 0
+                ? TimeSpan.FromMilliseconds(record.InGameTimerMilliseconds.Value)
+                : record.FinalTime;
+            TimeText = officialTime is null
                 ? "—"
-                : RunSession.FormatTime(record.FinalTime.Value);
-            SplitsText = record.Splits.Count == 0
-                ? "—"
-                : string.Join(" · ", record.Splits.Select(split =>
-                    $"{split.Name} {RunSession.FormatTime(TimeSpan.FromMilliseconds(split.ElapsedMilliseconds))}"));
+                : RunSession.FormatTime(officialTime.Value);
             CanOpen = OriginalRecordingCleanup.IsVerifiedConvertedFile(record.ConvertedRecording);
             VideoText = CanOpen
                 ? $"Prête · {FormatSize(SafeLength(record.ConvertedRecording!))}"
@@ -1933,10 +2015,11 @@ public partial class MainWindow : Window
                                 ? "En file d'envoi"
                                 : failed
                                     ? "Échec · nouvel essai auto"
-                                    : record.Status == RunStatus.Finished && CanOpen
+                                    : CanOpen
                                         ? "À envoyer"
                                         : "—";
-            CanSubmit = record.Status == RunStatus.Finished && CanOpen &&
+            CanSubmit = record.Status is not (RunStatus.Recording or RunStatus.Converting or
+                            RunStatus.ConversionFailed) && CanOpen &&
                         !queued && !uploading && !(submitted && discordDelivered);
             SubmitButtonText = submitted && !discordDelivered
                 ? "DISCORD"
@@ -1957,7 +2040,6 @@ public partial class MainWindow : Window
         public string SeedText { get; }
         public string StatusText { get; }
         public string TimeText { get; }
-        public string SplitsText { get; }
         public string VideoText { get; }
         public string SubmissionText { get; }
         public string SubmitButtonText { get; }

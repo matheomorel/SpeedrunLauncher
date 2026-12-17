@@ -57,6 +57,10 @@ public final class RunTimer {
         return Math.max(0L, nowNanos - startNanos);
     }
 
+    public long elapsedMillis(long nowNanos) {
+        return elapsedNanos(nowNanos) / 1_000_000L;
+    }
+
     public String formatted(long nowNanos) {
         return format(elapsedNanos(nowNanos));
     }

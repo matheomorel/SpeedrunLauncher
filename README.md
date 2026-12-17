@@ -22,9 +22,9 @@ Ancien nom du projet : SpeedrunLauncher. Le nom du dépôt, l'exécutable et le 
 7. **Timer en jeu intégré** au mod Fabric (`RunTimer` + `HudTimerMixin`) : le datapack du mod tiers `timer-for-speedruns` ne se chargeait pas sans Fabric API / Resource Loader, donc rien ne s'affichait. Le chronomètre HUD Chrono ISEN est armé au clic « Lancer la run », démarre à la première frame dans le monde, continue pendant la pause et se réinitialise au retour au menu titre.
 8. Pendant une run, le bouton **World Options...** du menu pause Échap est retiré pour empêcher de changer difficulté, mode de jeu ou commandes en pleine run. Hors run, le menu pause reste celui de vanilla.
 9. Enregistrement FFmpeg de la **fenêtre Minecraft uniquement** (`gdigrab title=<titre exact>` de la fenêtre du processus de jeu lancé, jamais le bureau entier en repli silencieux : fenêtre introuvable = erreur claire, pas d'enregistrement). FPS et périphérique audio DirectShow optionnel configurables (`settings.json`). Conversion 720p/30 FPS H.264 + AAC en **file d'attente persistante** (`conversion-queue.json`) : une conversion interrompue par un crash repart au prochain démarrage. **Après conversion réussie et vérifiée** (fichier présent, taille > 0), l'enregistrement original non compressé est supprimé et l'historique est marqué (`originalRecordingDeleted`) ; jamais de suppression si la conversion est absente, vide, en cours ou en échec. Métadonnées JSON écrites à côté de chaque vidéo.
-10. Skin PNG 64×64 ou 64×32 importé, prévisualisé et **appliqué localement** via un resource pack de l'instance isolée (`resourcepacks\speedrunlauncher-skin.zip`), sans aucun service de compte.
+10. Skin synchronisé automatiquement au lancement depuis le profil Minecraft public du pseudo (bouton **SYNCHRONISER LE SKIN DU PSEUDO** aussi disponible), ou importé en PNG 64×64 / 64×32 ; appliqué localement via un resource pack de l'instance isolée.
 11. Catégories/seeds multiples dans `event.json` (voir ci-dessous), sélection dans l'interface.
-12. **Envoi automatique des enregistrements** : dès qu'une run terminée est convertie, le launcher met la vidéo compressée en file, calcule son SHA-256 et l'envoie en parties reprenables au serveur Chrono ISEN. Le serveur vérifie le fichier, le stocke en privé, puis son **bot Discord** publie le lien, la personne et le temps dans le salon de validation avec les boutons Valider/Refuser. Fermeture ou coupure pendant l'upload : reprise des parties manquantes au prochain lancement. Configuration dans l'onglet Tentatives (API HTTPS, code participant protégé par DPAPI, envoi auto activé par défaut ; webhook seulement en secours optionnel). Voir `DISCORD_BOT.md` et `SUBMISSION_API.md`.
+12. **Envoi manuel des enregistrements** : dès qu'une run terminée est convertie, le launcher met la vidéo compressée en file, calcule son SHA-256 et l'envoie en parties reprenables au serveur Chrono ISEN. Le serveur vérifie le fichier, le stocke en privé, puis son **bot Discord** publie le lien, la personne et le temps dans le salon de validation avec les boutons Valider/Refuser. Fermeture ou coupure pendant l'upload : reprise des parties manquantes au prochain lancement. Configuration dans l'onglet Tentatives (API HTTPS, code participant protégé par DPAPI, envoi auto activé par défaut ; webhook seulement en secours optionnel). Voir `DISCORD_BOT.md` et `SUBMISSION_API.md`.
 
 ## Configuration
 
@@ -33,7 +33,7 @@ Fichiers dans `%LOCALAPPDATA%\SpeedrunLauncher` :
 | Fichier | Rôle |
 |---|---|
 | `profile.json` | pseudo, skin |
-| `settings.json` | RAM, Java, résolution, plein écran, dossier d'instance, enregistrement, envoi automatique |
+| `settings.json` | RAM, Java, résolution, plein écran, dossier d'instance, enregistrement, envoi manuel |
 | `event.json` | catégories, seeds, API d'envoi, webhook Discord |
 | `submission-queue.json` | file d'envoi des vidéos, parties déjà envoyées, reprise |
 | `submission-code.dpapi` | code participant protégé par DPAPI (Windows), jamais en clair |
@@ -92,7 +92,7 @@ dotnet publish SpeedrunLauncher -c Release -r win-x64 --self-contained false `
 
 Aucun jar en clair n'est copié au publish. Pour préparer un poste, déposer temporairement le mod compilé et le timer dans `mods\` à côté de l'exécutable : au premier lancement d'une run, le launcher crée le pack chiffré local puis supprime ces jars en clair du dossier publié. Un `mods.pack` pré-généré ne s'ouvre que sur le poste/utilisateur Windows dont la clé DPAPI l'a créé ; pour distribuer un pack fermé à plusieurs participants, il faut brancher le mode phrase secrète d'événement du Core dans l'interface.
 
-Installeur Inno Setup : compiler `SpeedrunLauncherSetup.iss` après le publish (installation utilisateur, sans admin).
+Installeur Inno Setup : publier en self-contained win-x64, préparer le payload (launcher, FFmpeg, jars du pack + `mods/pack-version.txt`), puis compiler `SpeedrunLauncherSetup.iss` pour obtenir `ChronoISEN-Setup-2.4.0.exe` (installation utilisateur, sans admin).
 
 ## Structure
 

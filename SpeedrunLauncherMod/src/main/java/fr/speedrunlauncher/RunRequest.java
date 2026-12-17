@@ -38,12 +38,16 @@ public final class RunRequest {
      * Le token n'est jamais journalisé.
      */
     public void signal(String event) throws IOException {
+        signal(event, null);
+    }
+
+    public void signal(String event, Long elapsedMillis) throws IOException {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), config.signalPort()), 3000);
             socket.setSoTimeout(15000);
             String payload = config.signalToken() + "\n";
             if (config.signalVersion() >= 2) {
-                payload += config.eventLine(event) + "\n";
+                payload += config.eventLine(event, elapsedMillis) + "\n";
             }
             socket.getOutputStream().write(payload.getBytes(StandardCharsets.UTF_8));
             socket.getOutputStream().flush();

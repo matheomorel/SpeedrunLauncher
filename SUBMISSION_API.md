@@ -13,7 +13,7 @@ de stockage ou token Discord ne doit être intégré au launcher.
 
 1. Une run se termine.
 2. FFmpeg convertit l'enregistrement en MP4 720p30.
-3. Si l'envoi automatique est activé, le launcher met la tentative en file
+3. Si l'envoi manuel est activé, le launcher met la tentative en file
    dans `submission-queue.json`.
 4. Le launcher calcule le SHA-256 de la vidéo compressée.
 5. Il appelle `POST /v1/submissions` avec le code participant.
@@ -62,7 +62,7 @@ Toutes les requêtes vers l'API portent :
 
 ```http
 Authorization: Bearer <code-participant>
-X-Chrono-Client: ChronoISEN/2.3.0
+X-Chrono-Client: ChronoISEN/2.4.0
 Idempotency-Key: <run-id>:<sha256-video>
 ```
 
@@ -83,7 +83,7 @@ Corps envoyé par le launcher :
 
 ```json
 {
-  "client": "ChronoISEN/2.3.0",
+  "client": "ChronoISEN/2.4.0",
   "preferredPartSizeBytes": 16777216,
   "run": {
     "id": "identifiant-local-de-la-run",

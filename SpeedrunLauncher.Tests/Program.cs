@@ -84,12 +84,14 @@ try
     var session = new RunSession(record, () => now);
     history.Add(record);
     now = now.AddMinutes(2);
-    var split = session.AddSplit("Nether");
-    Check("split chronométré", split.ElapsedMilliseconds == 120000);
+    session.ReportInGameTimer(110000);
+    Check("timer en jeu rapporté", record.InGameTimerMilliseconds == 110000);
     now = now.AddMinutes(8);
-    session.Finish();
+    session.ReportInGameTimer(600000);
+    session.Stop();
     history.Update(record);
-    Check("temps final", record.FinalTimeMilliseconds == 600000);
+    Check("temps final = timer en jeu, pas temps mural/vidéo", record.FinalTimeMilliseconds == 600000);
+    Check("envoi manuel forcé dans les réglages", !new LauncherSettings { AutoSubmitFinishedRuns = true }.Normalized().AutoSubmitFinishedRuns);
     Check("PB retrouvé", history.PersonalBest("any-set-seed", "123")?.Id == record.Id);
     var interrupted = new RunRecord { Username = "Test", CategoryId = "any-set-seed", Seed = "123", Status = RunStatus.Recording };
     history.Add(interrupted);
@@ -110,6 +112,12 @@ try
     Check("signal v2 finish",
         SignalProtocol.TryParse("tok", "event=finish;run-id=r1;category=any-set-seed;seed=123;elapsed-ms=4567", "tok", out var v2) &&
         v2.Event == RunSignalEvent.Finish && v2.ElapsedMilliseconds == 4567 && v2.RunId == "r1");
+    Check("signal timer en jeu",
+        SignalProtocol.TryParse("tok", "event=timer;elapsed-ms=123456", "tok", out var timerSignal) &&
+        timerSignal.Event == RunSignalEvent.Timer && timerSignal.ElapsedMilliseconds == 123456);
+    Check("signal stop timer en jeu",
+        SignalProtocol.TryParse("tok", "event=stop;elapsed-ms=654321", "tok", out var stopSignal) &&
+        stopSignal.Event == RunSignalEvent.Stop && stopSignal.ElapsedMilliseconds == 654321);
     var config = SignalProtocol.BuildModConfig("123", 9999, "tok", "r1", "any-set-seed", "Speedrun-test");
     Check("config mod v2", config.Contains("signal-version=2") && config.Contains("world-name=Speedrun-test"));
 
@@ -334,8 +342,9 @@ try
         MinecraftVersion = "26.3",
         StartedAt = now.AddMinutes(-10),
         EndedAt = now,
-        FinalTimeMilliseconds = 600000,
-        Status = RunStatus.Finished,
+        FinalTimeMilliseconds = 999999,
+        InGameTimerMilliseconds = 600000,
+        Status = RunStatus.GameClosed,
         ConvertedRecording = submissionVideo
     };
     var submissionQueueFile = Path.Combine(root, "submission-queue.json");
@@ -367,7 +376,7 @@ try
         "code-participant-test",
         "https://discord.com/api/webhooks/123/abc",
         new SyncProgress(progressValues.Add));
-    Check("envoi automatique complet jusqu'à Discord", outcome.FullyDelivered);
+    Check("envoi manuel complet jusqu'à Discord", outcome.FullyDelivered);
     Check("vidéo envoyée en parties dans l'ordre",
         fakeHandler.StoredBytes().SequenceEqual(submissionBytes));
     Check("partie en échec temporaire réessayée", fakeHandler.PartAttempts[1] == 2);

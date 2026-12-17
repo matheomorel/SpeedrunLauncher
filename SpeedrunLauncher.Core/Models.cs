@@ -16,7 +16,7 @@ public sealed class LauncherSettings
     /// participant ne sont pas configurés. Le bot Discord côté serveur
     /// publie ensuite le lien ; le webhook n'est qu'un secours optionnel.
     /// </summary>
-    public bool AutoSubmitFinishedRuns { get; set; } = true;
+    public bool AutoSubmitFinishedRuns { get; set; } = false;
     public RecordingSettings Recording { get; set; } = new();
 
     public LauncherSettings Normalized()
@@ -28,6 +28,8 @@ public sealed class LauncherSettings
         JavaPath = string.IsNullOrWhiteSpace(JavaPath) ? null : JavaPath.Trim();
         InstanceDirectory = string.IsNullOrWhiteSpace(InstanceDirectory) ? null : InstanceDirectory.Trim();
         SelectedCategoryId = string.IsNullOrWhiteSpace(SelectedCategoryId) ? "any-set-seed" : SelectedCategoryId.Trim();
+        // Envoi strictement manuel : jamais d'upload sans clic ENVOYER.
+        AutoSubmitFinishedRuns = false;
         Recording = (Recording ?? new RecordingSettings()).Normalized();
         return this;
     }

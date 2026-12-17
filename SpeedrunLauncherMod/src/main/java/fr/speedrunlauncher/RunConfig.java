@@ -54,11 +54,19 @@ public record RunConfig(
 
     /** Ligne d'événement du protocole v2 (jamais le token). */
     public String eventLine(String event) {
-        return "event=" + clean(event)
+        return eventLine(event, null);
+    }
+
+    public String eventLine(String event, Long elapsedMillis) {
+        String line = "event=" + clean(event)
                 + ";run-id=" + clean(runId)
                 + ";category=" + clean(category)
                 + ";seed=" + clean(seed)
                 + ";world=" + clean(worldName);
+        if (elapsedMillis != null && elapsedMillis >= 0) {
+            line += ";elapsed-ms=" + elapsedMillis;
+        }
+        return line;
     }
 
     private static String clean(String value) {

@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Net.Http;
+using System.Text.Json;
 using System.Text;
 
 namespace SpeedrunLauncher.Core;
@@ -8,7 +10,9 @@ public enum RunSignalEvent
     Start,
     Finish,
     Abandon,
-    Reset
+    Reset,
+    Timer,
+    Stop
 }
 
 public sealed record RunSignal(
@@ -56,6 +60,8 @@ public static class SignalProtocol
                         "finish" or "finished" => RunSignalEvent.Finish,
                         "abandon" or "abandoned" => RunSignalEvent.Abandon,
                         "reset" => RunSignalEvent.Reset,
+                        "timer" => RunSignalEvent.Timer,
+                        "stop" or "stopped" => RunSignalEvent.Stop,
                         _ => RunSignalEvent.Start
                     };
                     break;
@@ -151,5 +157,61 @@ public static class SkinResourcePack
                 : $"resourcePacks:{current[..^1]},\"{entry}\"]";
         }
         File.WriteAllLines(optionsFile, lines);
+    }
+}
+
+
+/// <summary>
+/// Synchronisation du skin officiel Mojang depuis le pseudo Minecraft.
+/// Aucun compte Microsoft n'est requis : profil public -> texture SKIN.
+/// </summary>
+public static class MinecraftSkinSync
+{
+    public static async Task<byte[]> DownloadSkinPngAsync(
+        HttpClient httpClient, string username, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(httpClient);
+        if (!Validation.IsValidUsername(username))
+            throw new InvalidOperationException("Pseudo Minecraft invalide pour synchroniser le skin.");
+
+        using var lookup = await httpClient.GetAsync(
+            "https://api.minecraftservices.com/minecraft/profile/lookup/name/" +
+            Uri.EscapeDataString(username.Trim()), cancellationToken);
+        if (!lookup.IsSuccessStatusCode)
+            throw new InvalidOperationException(
+                $"Skin introuvable pour le pseudo {username.Trim()} (HTTP {(int)lookup.StatusCode}).");
+        using var lookupJson = JsonDocument.Parse(
+            await lookup.Content.ReadAsStringAsync(cancellationToken));
+        var uuid = lookupJson.RootElement.GetProperty("id").GetString();
+        if (string.IsNullOrWhiteSpace(uuid))
+            throw new InvalidOperationException("Profil Minecraft sans identifiant.");
+
+        using var profile = await httpClient.GetAsync(
+            "https://sessionserver.mojang.com/session/minecraft/profile/" +
+            Uri.EscapeDataString(uuid), cancellationToken);
+        profile.EnsureSuccessStatusCode();
+        using var profileJson = JsonDocument.Parse(
+            await profile.Content.ReadAsStringAsync(cancellationToken));
+        string? texturesBase64 = null;
+        foreach (var property in profileJson.RootElement.GetProperty("properties").EnumerateArray())
+        {
+            if (property.GetProperty("name").GetString() == "textures")
+                texturesBase64 = property.GetProperty("value").GetString();
+        }
+        if (string.IsNullOrWhiteSpace(texturesBase64))
+            throw new InvalidOperationException("Profil Minecraft sans texture de skin.");
+
+        using var texturesJson = JsonDocument.Parse(Convert.FromBase64String(texturesBase64));
+        var skinUrl = texturesJson.RootElement
+            .GetProperty("textures").GetProperty("SKIN").GetProperty("url").GetString();
+        if (!Uri.TryCreate(skinUrl, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttps ||
+            !uri.Host.Equals("textures.minecraft.net", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("URL de skin Minecraft invalide.");
+
+        var png = await httpClient.GetByteArrayAsync(uri, cancellationToken);
+        if (png.Length is < 100 or > 2_000_000)
+            throw new InvalidOperationException("Skin Minecraft téléchargé invalide.");
+        return png;
     }
 }
