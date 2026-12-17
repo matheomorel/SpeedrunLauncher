@@ -11,6 +11,8 @@ public sealed class ServerOptions
     public int MaxActiveUploadsPerParticipant { get; init; } = 3;
     public int MaxSubmissionsPerDay { get; init; } = 30;
     public string? DiscordToken { get; init; }
+    public string? DiscordTokenFile { get; init; }
+    public string? SetupCodeHashFile { get; init; }
     public string? DiscordApplicationId { get; init; }
     public string? DiscordGuildId { get; init; }
     public string? DiscordValidationChannelId { get; init; }
@@ -56,6 +58,8 @@ public sealed class ServerOptions
             MaxSubmissionsPerDay = Math.Clamp(
                 IntEnv("CHRONO_MAX_SUBMISSIONS_PER_DAY", 30), 1, 500),
             DiscordToken = Env("CHRONO_DISCORD_TOKEN"),
+            DiscordTokenFile = Env("CHRONO_DISCORD_TOKEN_FILE"),
+            SetupCodeHashFile = Env("CHRONO_SETUP_CODE_HASH_FILE"),
             DiscordApplicationId = Env("CHRONO_DISCORD_APPLICATION_ID"),
             DiscordGuildId = Env("CHRONO_DISCORD_GUILD_ID"),
             DiscordValidationChannelId = Env("CHRONO_DISCORD_VALIDATION_CHANNEL_ID"),

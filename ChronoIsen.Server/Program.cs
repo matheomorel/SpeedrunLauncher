@@ -38,6 +38,68 @@ app.MapGet("/health", () => Results.Json(new
     time = DateTimeOffset.UtcNow
 }));
 
+var setupAttempts = 0;
+app.MapGet("/setup/discord", () =>
+{
+    if (string.IsNullOrWhiteSpace(options.SetupCodeHashFile) ||
+        !File.Exists(options.SetupCodeHashFile))
+        return Results.NotFound();
+    const string html = """
+        <!doctype html><html lang="fr"><meta charset="utf-8">
+        <title>Chrono ISEN — initialisation Discord</title>
+        <style>body{font-family:system-ui;background:#111;color:#eee;max-width:560px;margin:40px auto;padding:20px}label{display:block;margin:18px 0 6px}input{width:100%;box-sizing:border-box;padding:12px;background:#222;color:#fff;border:1px solid #555}button{margin-top:22px;padding:12px 18px;background:#fff;color:#000;border:0;font-weight:700}</style>
+        <h1>Chrono ISEN</h1><p>Colle le code d’initialisation temporaire et le token du bot. Le token est écrit uniquement sur le PC qui héberge le serveur, puis cette page est désactivée.</p>
+        <form method="post" action="/setup/discord">
+        <label>Code d’initialisation<input name="setupCode" type="password" autocomplete="one-time-code" required></label>
+        <label>Token Discord du bot<input name="discordToken" type="password" autocomplete="off" required></label>
+        <button type="submit">Initialiser le bot</button></form></html>
+        """;
+    return Results.Content(html, "text/html; charset=utf-8");
+});
+
+app.MapPost("/setup/discord", async (HttpRequest request, IHostApplicationLifetime lifetime) =>
+{
+    if (string.IsNullOrWhiteSpace(options.SetupCodeHashFile) ||
+        string.IsNullOrWhiteSpace(options.DiscordTokenFile) ||
+        !File.Exists(options.SetupCodeHashFile))
+        return Results.NotFound();
+    if (Interlocked.Increment(ref setupAttempts) > 5)
+        return Error(429, "setup_locked", "Initialisation verrouillée après trop de tentatives.");
+
+    var form = await request.ReadFormAsync();
+    var setupCode = form["setupCode"].ToString().Trim();
+    var discordToken = form["discordToken"].ToString().Trim();
+    if (discordToken.StartsWith("Bot ", StringComparison.OrdinalIgnoreCase))
+        discordToken = discordToken[4..].Trim();
+    var expectedHash = (await File.ReadAllTextAsync(options.SetupCodeHashFile)).Trim();
+    var actualHash = Security.HashParticipantCode(setupCode);
+    var hashMatches = expectedHash.Length == actualHash.Length &&
+        CryptographicOperations.FixedTimeEquals(
+            System.Text.Encoding.ASCII.GetBytes(expectedHash.ToLowerInvariant()),
+            System.Text.Encoding.ASCII.GetBytes(actualHash));
+    if (!hashMatches)
+        return Error(401, "setup_code_invalid", "Code d’initialisation invalide.");
+    if (discordToken.Length is < 50 or > 200 || discordToken.Any(char.IsWhiteSpace))
+        return Error(400, "discord_token_invalid", "Token Discord invalide.");
+
+    var tokenDirectory = Path.GetDirectoryName(Path.GetFullPath(options.DiscordTokenFile))!;
+    Directory.CreateDirectory(tokenDirectory);
+    var tempTokenFile = options.DiscordTokenFile + ".tmp-" + Guid.NewGuid().ToString("N");
+    await File.WriteAllTextAsync(tempTokenFile, discordToken);
+    File.Move(tempTokenFile, options.DiscordTokenFile, overwrite: true);
+    File.Delete(options.SetupCodeHashFile);
+    _ = Task.Run(async () =>
+    {
+        await Task.Delay(750);
+        lifetime.StopApplication();
+    });
+    return Results.Content(
+        "<!doctype html><html lang=\"fr\"><meta charset=\"utf-8\"><title>Chrono ISEN</title>" +
+        "<body style=\"font-family:system-ui;background:#111;color:#eee;max-width:560px;margin:40px auto;padding:20px\">" +
+        "<h1>Bot initialisé</h1><p>Le serveur redémarre sur le PC et connecte le bot à Enfergame². Tu peux fermer cette page.</p></body></html>",
+        "text/html; charset=utf-8");
+});
+
 app.MapPost("/v1/submissions", async (HttpRequest request) =>
 {
     var participant = await AuthenticateAsync(request, store);
