@@ -92,7 +92,7 @@ dotnet publish SpeedrunLauncher -c Release -r win-x64 --self-contained false `
 
 Aucun jar en clair n'est copié au publish. Pour préparer un poste, déposer temporairement le mod compilé et le timer dans `mods\` à côté de l'exécutable : au premier lancement d'une run, le launcher crée le pack chiffré local puis supprime ces jars en clair du dossier publié. Un `mods.pack` pré-généré ne s'ouvre que sur le poste/utilisateur Windows dont la clé DPAPI l'a créé ; pour distribuer un pack fermé à plusieurs participants, il faut brancher le mode phrase secrète d'événement du Core dans l'interface.
 
-Installeur Inno Setup : publier en self-contained win-x64, préparer le payload (launcher, FFmpeg, jars du pack + `mods/pack-version.txt`), puis compiler `SpeedrunLauncherSetup.iss` pour obtenir `ChronoISEN-Setup-2.4.0.exe` (installation utilisateur, sans admin).
+Installeur Inno Setup : publier en self-contained win-x64, préparer le payload (launcher, FFmpeg, jars du pack + `mods/pack-version.txt`), puis compiler `SpeedrunLauncherSetup.iss` pour obtenir `ChronoISEN-Setup-2.4.1.exe` (installation utilisateur, sans admin).
 
 ## Structure
 

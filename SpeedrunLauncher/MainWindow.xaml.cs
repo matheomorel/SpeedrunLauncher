@@ -1422,76 +1422,13 @@ public partial class MainWindow : Window
 
     // ---------- Envoi manuel des enregistrements ----------
 
-    private void ApplySubmissionConfigToUi()
-    {
-        SubmissionApiUrlBox.Text = _eventConfig.SubmissionApiUrl ?? "";
-        DiscordWebhookBox.Password = _eventConfig.DiscordWebhook ?? "";
-        SubmissionCodeBox.Password = "";
-        RefreshSubmissionConfigStatus();
-    }
+    private void ApplySubmissionConfigToUi() => RefreshSubmissionConfigStatus();
 
     private void RefreshSubmissionConfigStatus()
     {
-        var missing = new List<string>();
-        if (!Validation.IsValidSubmissionApiUrl(_eventConfig.SubmissionApiUrl))
-            missing.Add("API d'envoi");
-        if (!File.Exists(_paths.ProtectedSubmissionCodeFile))
-            missing.Add("code participant");
-
-        SubmissionConfigStatusText.Text = missing.Count == 0
-            ? "Envoi manuel prêt : aucune vidéo ne part automatiquement. Clique ENVOYER sur une tentative pour l'envoyer ; le bot Discord publiera ensuite le lien, la personne et le temps du timer en jeu. Code participant protégé par Windows (DPAPI) ; laisser le champ vide pour le conserver."
-            : "Envoi en attente de configuration : " + string.Join(", ", missing) +
-              ". Aucune vidéo ne partira sans clic ENVOYER.";
-    }
-
-    private void SaveSubmissionConfig_Click(object sender, RoutedEventArgs e)
-    {
-        if (_eventConfigurationError)
-        {
-            MessageBox.Show(
-                "Le fichier event.json est illisible. Corrige-le ou supprime-le avant d'enregistrer la configuration d'envoi, pour ne pas écraser la configuration de l'événement.",
-                "Configuration d'envoi", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-        var apiUrl = SubmissionApiUrlBox.Text.Trim();
-        var webhook = DiscordWebhookBox.Password.Trim();
-        var participantCode = SubmissionCodeBox.Password.Trim();
-
-        if (apiUrl.Length > 0 && !Validation.IsValidSubmissionApiUrl(apiUrl))
-        {
-            MessageBox.Show(
-                "L'API d'envoi doit être une URL HTTPS valide, sans identifiant ni paramètres. HTTP n'est accepté que pour localhost.",
-                "Configuration d'envoi", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-        if (webhook.Length > 0 && !Validation.IsDiscordWebhook(webhook))
-        {
-            MessageBox.Show(
-                "Le webhook doit être une URL Discord valide du type https://discord.com/api/webhooks/…",
-                "Configuration d'envoi", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-
-        try
-        {
-            _eventConfig.SubmissionApiUrl = apiUrl.Length == 0 ? null : apiUrl.TrimEnd('/');
-            _eventConfig.DiscordWebhook = webhook.Length == 0 ? null : webhook;
-            _settings.AutoSubmitFinishedRuns = false;
-            if (participantCode.Length > 0)
-                SaveSubmissionCode(participantCode);
-            SaveEvent();
-            JsonStore.Save(_paths.SettingsFile, _settings);
-            SubmissionCodeBox.Password = "";
-            RefreshSubmissionConfigStatus();
-            StatusText.Text = "Configuration d'envoi enregistrée";
-            _ = ProcessSubmissionQueueAsync();
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(
-                "Impossible d'enregistrer la configuration d'envoi.\n\n" + ex.Message,
-                "Configuration d'envoi", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
+        SubmissionConfigStatusText.Text =
+            "Rien à configurer : choisis ton pseudo et ton skin, puis clique ENVOYER sur une tentative. " +
+            "Aucune vidéo ne part automatiquement ; le bot Discord publiera ensuite le lien, la personne et le temps du timer en jeu.";
     }
 
     private void SaveSubmissionCode(string participantCode)
@@ -1531,7 +1468,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is CryptographicException or IOException)
         {
             throw new InvalidOperationException(
-                "Code participant illisible : fichier submission-code.dpapi altéré ou créé par un autre utilisateur Windows. Ressaisis le code dans Tentatives.", ex);
+                "Compte d'envoi illisible : fichier submission-code.dpapi altéré ou créé par un autre utilisateur Windows.", ex);
         }
     }
 
@@ -1604,17 +1541,27 @@ public partial class MainWindow : Window
                     break;
                 }
 
-                if (!Validation.IsValidSubmissionApiUrl(_eventConfig.SubmissionApiUrl) ||
-                    string.IsNullOrWhiteSpace(participantCode))
+                if (string.IsNullOrWhiteSpace(participantCode))
                 {
-                    await Dispatcher.InvokeAsync(() =>
+                    try
                     {
-                        RefreshSubmissionConfigStatus();
-                        StatusText.Text =
-                            "Enregistrement en file · configuration d'envoi incomplète dans Tentatives";
-                        RefreshAttempts();
-                    });
-                    break;
+                        var username = await Dispatcher.InvokeAsync(() => UsernameBox.Text.Trim());
+                        participantCode = await ParticipantRegistration.RegisterAsync(
+                            _submissionHttpClient,
+                            _eventConfig.SubmissionApiUrl ?? EventConfig.DefaultSubmissionApiUrl,
+                            username,
+                            _submissionCancellation.Token);
+                        SaveSubmissionCode(participantCode);
+                    }
+                    catch (Exception ex)
+                    {
+                        await Dispatcher.InvokeAsync(() =>
+                        {
+                            StatusText.Text = "Inscription automatique impossible : " + ex.Message;
+                            RefreshAttempts();
+                        });
+                        break;
+                    }
                 }
 
                 var record = _history.Records.FirstOrDefault(r => r.Id == job.RunId);
@@ -1645,7 +1592,7 @@ public partial class MainWindow : Window
                     var outcome = await service.ProcessAsync(
                         record,
                         job,
-                        _eventConfig.SubmissionApiUrl!,
+                        _eventConfig.SubmissionApiUrl ?? EventConfig.DefaultSubmissionApiUrl,
                         participantCode,
                         _eventConfig.DiscordWebhook,
                         progress,

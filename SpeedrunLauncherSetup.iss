@@ -1,5 +1,5 @@
 #define AppName "Chrono ISEN"
-#define AppVersion "2.4.0"
+#define AppVersion "2.4.1"
 #define AppPublisher "ISEN Engineering"
 #define AppExeName "SpeedrunLauncher.exe"
 #define PublishDir "SpeedrunLauncher\bin\Release\net8.0-windows\win-x64\publish-fixed"

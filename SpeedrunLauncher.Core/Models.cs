@@ -75,6 +75,7 @@ public sealed class CategoryDefinition
 
 public sealed class EventConfig
 {
+    public const string DefaultSubmissionApiUrl = "https://matho-m.tailc1c76e.ts.net:8443";
     public string Version { get; set; } = "26.3";
     public string Seed { get; set; } = "3970080857894574269";
     public string? DiscordWebhook { get; set; }
@@ -108,8 +109,9 @@ public sealed class EventConfig
         Version = first.MinecraftVersion;
         Seed = first.Seed;
         DiscordWebhook = string.IsNullOrWhiteSpace(DiscordWebhook) ? null : DiscordWebhook.Trim();
+        // Zéro configuration participant : l'API de l'événement est intégrée.
         SubmissionApiUrl = string.IsNullOrWhiteSpace(SubmissionApiUrl)
-            ? null
+            ? DefaultSubmissionApiUrl
             : SubmissionApiUrl.Trim().TrimEnd('/');
         return this;
     }

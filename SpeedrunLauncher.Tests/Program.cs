@@ -91,6 +91,7 @@ try
     session.Stop();
     history.Update(record);
     Check("temps final = timer en jeu, pas temps mural/vidéo", record.FinalTimeMilliseconds == 600000);
+    Check("API d'envoi intégrée par défaut", new EventConfig().Normalized().SubmissionApiUrl == EventConfig.DefaultSubmissionApiUrl);
     Check("envoi manuel forcé dans les réglages", !new LauncherSettings { AutoSubmitFinishedRuns = true }.Normalized().AutoSubmitFinishedRuns);
     Check("PB retrouvé", history.PersonalBest("any-set-seed", "123")?.Id == record.Id);
     var interrupted = new RunRecord { Username = "Test", CategoryId = "any-set-seed", Seed = "123", Status = RunStatus.Recording };

@@ -62,7 +62,7 @@ Toutes les requêtes vers l'API portent :
 
 ```http
 Authorization: Bearer <code-participant>
-X-Chrono-Client: ChronoISEN/2.4.0
+X-Chrono-Client: ChronoISEN/2.4.1
 Idempotency-Key: <run-id>:<sha256-video>
 ```
 
@@ -83,7 +83,7 @@ Corps envoyé par le launcher :
 
 ```json
 {
-  "client": "ChronoISEN/2.4.0",
+  "client": "ChronoISEN/2.4.1",
   "preferredPartSizeBytes": 16777216,
   "run": {
     "id": "identifiant-local-de-la-run",

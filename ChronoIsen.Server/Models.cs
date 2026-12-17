@@ -188,3 +188,8 @@ public sealed class CompletePart
     public int PartNumber { get; set; }
     public string? ETag { get; set; }
 }
+
+public sealed class RegisterRequest
+{
+    public string? DisplayName { get; set; }
+}

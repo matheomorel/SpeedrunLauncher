@@ -115,6 +115,43 @@ app.MapPost("/setup/discord", async (HttpRequest request, IHostApplicationLifeti
         "text/html; charset=utf-8");
 });
 
+
+var registrationAttempts = new System.Collections.Concurrent.ConcurrentDictionary<string, List<DateTimeOffset>>();
+app.MapPost("/v1/register", async (HttpRequest request) =>
+{
+    var ip = request.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    var now = DateTimeOffset.UtcNow;
+    var attempts = registrationAttempts.GetOrAdd(ip, _ => new List<DateTimeOffset>());
+    lock (attempts)
+    {
+        attempts.RemoveAll(t => t < now.AddHours(-1));
+        if (attempts.Count >= 10)
+            return Error(429, "registration_rate_limited", "Trop d'inscriptions depuis cette adresse. Réessaie plus tard.");
+        attempts.Add(now);
+    }
+    RegisterRequest? body;
+    try { body = await request.ReadFromJsonAsync<RegisterRequest>(); }
+    catch { return Error(400, "invalid_json", "Corps de requête JSON invalide."); }
+    var displayName = (body?.DisplayName ?? "").Trim();
+    if (displayName.Length is < 2 or > 32 || displayName.Any(char.IsControl))
+        return Error(400, "display_name_invalid", "Pseudo invalide.");
+    var code = Security.NewParticipantCode();
+    var participant = new Participant
+    {
+        Id = Security.NewId("participant"),
+        DisplayName = displayName,
+        CodeHash = Security.HashParticipantCode(code),
+        CreatedAt = now
+    };
+    await store.UpdateAsync(db => db.Participants.Add(participant));
+    return Results.Json(new
+    {
+        participantId = participant.Id,
+        displayName = participant.DisplayName,
+        code
+    }, statusCode: 201);
+});
+
 app.MapPost("/v1/submissions", async (HttpRequest request) =>
 {
     var participant = await AuthenticateAsync(request, store);

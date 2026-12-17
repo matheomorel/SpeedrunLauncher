@@ -233,6 +233,41 @@ public sealed class SubmissionProgress
         : Math.Clamp(BytesUploaded * 100.0 / TotalBytes, 0, 100);
 }
 
+
+/// <summary>
+/// Inscription automatique du participant : le launcher ne demande que le
+/// pseudo, le serveur crée le compte et renvoie un code que le launcher
+/// stocke protégé par Windows. Aucune configuration manuelle.
+/// </summary>
+public static class ParticipantRegistration
+{
+    public static async Task<string> RegisterAsync(
+        HttpClient httpClient, string apiBaseUrl, string displayName,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Validation.IsValidSubmissionApiUrl(apiBaseUrl))
+            throw new SubmissionException("API d'envoi invalide.");
+        var name = (displayName ?? "").Trim();
+        if (name.Length is < 2 or > 32)
+            throw new SubmissionException("Choisis un pseudo de 2 à 32 caractères avant d'envoyer.");
+        using var content = new StringContent(
+            JsonSerializer.Serialize(new { displayName = name }),
+            Encoding.UTF8, "application/json");
+        using var response = await httpClient.PostAsync(
+            apiBaseUrl.TrimEnd('/') + "/v1/register", content, cancellationToken);
+        var text = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new SubmissionException(
+                $"Inscription automatique refusée ({(int)response.StatusCode}).", response.StatusCode);
+        using var document = JsonDocument.Parse(text);
+        var code = document.RootElement.TryGetProperty("code", out var value)
+            ? value.GetString() : null;
+        if (string.IsNullOrWhiteSpace(code))
+            throw new SubmissionException("Inscription automatique incomplète : code absent.");
+        return code.Trim();
+    }
+}
+
 public sealed class SubmissionException : Exception
 {
     public SubmissionException(string message, HttpStatusCode? statusCode = null,
@@ -480,7 +515,7 @@ public sealed class RecordingSubmissionClient
     {
         var payload = new
         {
-            client = "ChronoISEN/2.4.0",
+            client = "ChronoISEN/2.4.1",
             preferredPartSizeBytes = _options.PreferredPartSizeBytes,
             run = new
             {
@@ -577,7 +612,7 @@ public sealed class RecordingSubmissionClient
     private void AddApiHeaders(HttpRequestMessage request, SubmissionJob job)
     {
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _participantCode);
-        request.Headers.TryAddWithoutValidation("X-Chrono-Client", "ChronoISEN/2.4.0");
+        request.Headers.TryAddWithoutValidation("X-Chrono-Client", "ChronoISEN/2.4.1");
         if (!string.IsNullOrWhiteSpace(job.Sha256))
         {
             request.Headers.TryAddWithoutValidation(
