@@ -48,6 +48,20 @@ public sealed class RunRecord
     public string? MetadataFile { get; set; }
     public string? Notes { get; set; }
 
+    // Envoi automatique de l'enregistrement compressé pour validation.
+    public SubmissionStatus SubmissionStatus { get; set; } = SubmissionStatus.NotSubmitted;
+    public string? SubmissionId { get; set; }
+    public string? SubmissionUrl { get; set; }
+    public DateTimeOffset? SubmittedAt { get; set; }
+    public string? SubmissionSha256 { get; set; }
+    public long? SubmissionSizeBytes { get; set; }
+    public string? SubmissionError { get; set; }
+    public DiscordNotificationStatus DiscordNotificationStatus { get; set; } =
+        DiscordNotificationStatus.NotSent;
+    public string? DiscordMessageId { get; set; }
+    public DateTimeOffset? DiscordNotificationSentAt { get; set; }
+    public string? DiscordNotificationError { get; set; }
+
     public TimeSpan? FinalTime => FinalTimeMilliseconds is null
         ? null
         : TimeSpan.FromMilliseconds(FinalTimeMilliseconds.Value);

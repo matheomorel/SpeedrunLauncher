@@ -10,7 +10,6 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
-using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -41,7 +40,16 @@ public partial class MainWindow : Window
     private EventConfig _eventConfig = new();
     private RunHistoryStore _history;
     private ConversionQueue _conversionQueue;
+    private SubmissionQueue _submissionQueue;
     private readonly SemaphoreSlim _conversionLock = new(1, 1);
+    private readonly SemaphoreSlim _submissionLock = new(1, 1);
+    private readonly HttpClient _submissionHttpClient = new()
+    {
+        Timeout = Timeout.InfiniteTimeSpan
+    };
+    private readonly Dictionary<string, SubmissionProgress> _submissionProgress = new();
+    private readonly CancellationTokenSource _submissionCancellation = new();
+    private bool _submissionRetryScheduled;
 
     private Process? _recorder;
     private Task? _recorderProgressTask;
@@ -69,6 +77,8 @@ public partial class MainWindow : Window
     private bool _instanceModsInstalled;
     // Entropie DPAPI (pas un secret) : lie le blob pack-key.dpapi à cet usage.
     private static readonly byte[] PackKeyEntropy = Encoding.UTF8.GetBytes("ChronoISEN.PackKey.v1");
+    private static readonly byte[] SubmissionCodeEntropy =
+        Encoding.UTF8.GetBytes("ChronoISEN.SubmissionCode.v1");
 
     public MainWindow()
     {
@@ -79,6 +89,7 @@ public partial class MainWindow : Window
         _paths.EnsureCreated();
         _history = new RunHistoryStore(_paths.HistoryFile);
         _conversionQueue = new ConversionQueue(Path.Combine(_dataDirectory, "conversion-queue.json"));
+        _submissionQueue = new SubmissionQueue(_paths.SubmissionQueueFile);
         var recovered = _history.RecoverInterruptedRuns();
         // Balayages de démarrage : jars en clair restés dans l'instance après un
         // crash ou une fermeture brutale, et originaux déjà convertis dont la
@@ -90,12 +101,14 @@ public partial class MainWindow : Window
         LoadProfile();
         LoadEvent();
         ApplySettingsToUi();
+        ApplySubmissionConfigToUi();
         RefreshHistoryText();
         RefreshAttempts();
         CheckIntegrity();
         if (recovered > 0)
             StatusText.Text = $"{recovered} run(s) interrompue(s) récupérée(s) dans l'historique";
         _ = ProcessConversionQueueAsync();
+        _ = ProcessSubmissionQueueAsync();
     }
 
     private LauncherSettings LoadSettings()
@@ -116,6 +129,7 @@ public partial class MainWindow : Window
         RamBox.Text = _settings.MaximumRamMb.ToString(CultureInfo.InvariantCulture);
         ResolutionBox.Text = $"{_settings.ScreenWidth}x{_settings.ScreenHeight}";
         FpsBox.Text = _settings.Recording.Fps.ToString(CultureInfo.InvariantCulture);
+        AutoSubmitCheckBox.IsChecked = _settings.AutoSubmitFinishedRuns;
     }
 
     private bool TryReadSettingsFromUi(out string error)
@@ -145,6 +159,7 @@ public partial class MainWindow : Window
         _settings.ScreenWidth = width;
         _settings.ScreenHeight = height;
         _settings.Recording.Fps = fps;
+        _settings.AutoSubmitFinishedRuns = AutoSubmitCheckBox.IsChecked == true;
         _settings.SelectedCategoryId = SelectedCategory().Id;
         _settings.Normalized();
         JsonStore.Save(_paths.SettingsFile, _settings);
@@ -640,6 +655,9 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(CancelEventArgs e)
     {
+        // L'envoi en cours s'arrête proprement ; les parties déjà envoyées
+        // sont persistées et l'upload reprendra au prochain lancement.
+        _submissionCancellation.Cancel();
         // Fermeture du launcher : ne pas laisser de jars en clair dans l'instance,
         // sauf si le jeu tourne encore (ils partiront à la fin de son processus).
         if (!_gameSessionActive && _minecraftProcess is null)
@@ -924,8 +942,9 @@ public partial class MainWindow : Window
                 : "Run terminée · conversion en file";
             RefreshHistoryText();
             RefreshAttempts();
+            // Pas de message Discord sans lien : la notification part après
+            // conversion + upload complet, avec lien, personne et temps.
             _ = ProcessConversionQueueAsync();
-            await SendDiscordResultAsync(record);
         }
         catch (Exception ex)
         {
@@ -1232,6 +1251,12 @@ public partial class MainWindow : Window
                         StatusText.Text = message;
                         RefreshHistoryText();
                         RefreshAttempts();
+                        var convertedRecord = _history.Records.FirstOrDefault(r => r.Id == job.RunId);
+                        if (_settings.AutoSubmitFinishedRuns && convertedRecord is not null)
+                        {
+                            EnqueueSubmission(convertedRecord, forceRetry: false);
+                            _ = ProcessSubmissionQueueAsync();
+                        }
                     });
                 }
                 catch (Exception ex)
@@ -1312,47 +1337,310 @@ public partial class MainWindow : Window
         return null;
     }
 
-    private async Task SendDiscordResultAsync(RunRecord? record)
-    {
-        // Webhook existant uniquement : aucun bot Discord n'est créé ou modifié ici.
-        if (record is null || !Validation.IsDiscordWebhook(_eventConfig.DiscordWebhook)) return;
+    // ---------- Envoi automatique des enregistrements ----------
 
-        var payload = new
+    private void ApplySubmissionConfigToUi()
+    {
+        SubmissionApiUrlBox.Text = _eventConfig.SubmissionApiUrl ?? "";
+        DiscordWebhookBox.Password = _eventConfig.DiscordWebhook ?? "";
+        SubmissionCodeBox.Password = "";
+        AutoSubmitCheckBox.IsChecked = _settings.AutoSubmitFinishedRuns;
+        RefreshSubmissionConfigStatus();
+    }
+
+    private void RefreshSubmissionConfigStatus()
+    {
+        var missing = new List<string>();
+        if (!Validation.IsValidSubmissionApiUrl(_eventConfig.SubmissionApiUrl))
+            missing.Add("API d'envoi");
+        if (!File.Exists(_paths.ProtectedSubmissionCodeFile))
+            missing.Add("code participant");
+        if (!Validation.IsDiscordWebhook(_eventConfig.DiscordWebhook))
+            missing.Add("webhook Discord");
+
+        SubmissionConfigStatusText.Text = missing.Count == 0
+            ? _settings.AutoSubmitFinishedRuns
+                ? "Envoi automatique prêt : après conversion, la vidéo part toute seule, puis le lien, la personne et le temps sont publiés sur Discord. Code participant enregistré et protégé par Windows (DPAPI) ; laisser le champ vide pour le conserver."
+                : "Envoi configuré, mais automatique désactivé : utiliser ENVOYER dans la liste. Code participant enregistré et protégé par Windows (DPAPI) ; laisser le champ vide pour le conserver."
+            : "Envoi en attente de configuration : " + string.Join(", ", missing) +
+              ". Les tentatives terminées restent en file et partiront dès que tout sera renseigné.";
+    }
+
+    private void SaveSubmissionConfig_Click(object sender, RoutedEventArgs e)
+    {
+        if (_eventConfigurationError)
         {
-            content = $"**Run terminée** — {record.Username}",
-            embeds = new[]
-            {
-                new
-                {
-                    title = "Résultat Speedrun",
-                    color = 5644958,
-                    fields = new[]
-                    {
-                        new { name = "Pseudo", value = record.Username, inline = true },
-                        new { name = "Catégorie", value = record.CategoryName, inline = true },
-                        new { name = "Seed", value = record.Seed, inline = true },
-                        new { name = "Version", value = record.MinecraftVersion, inline = true },
-                        new
-                        {
-                            name = "Temps launcher",
-                            value = record.FinalTime is null ? "—" : RunSession.FormatTime(record.FinalTime.Value),
-                            inline = true
-                        },
-                        new { name = "Statut", value = record.Status.ToString(), inline = false }
-                    }
-                }
-            }
-        };
+            MessageBox.Show(
+                "Le fichier event.json est illisible. Corrige-le ou supprime-le avant d'enregistrer la configuration d'envoi, pour ne pas écraser la configuration de l'événement.",
+                "Configuration d'envoi", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        var apiUrl = SubmissionApiUrlBox.Text.Trim();
+        var webhook = DiscordWebhookBox.Password.Trim();
+        var participantCode = SubmissionCodeBox.Password.Trim();
+
+        if (apiUrl.Length > 0 && !Validation.IsValidSubmissionApiUrl(apiUrl))
+        {
+            MessageBox.Show(
+                "L'API d'envoi doit être une URL HTTPS valide, sans identifiant ni paramètres. HTTP n'est accepté que pour localhost.",
+                "Configuration d'envoi", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (webhook.Length > 0 && !Validation.IsDiscordWebhook(webhook))
+        {
+            MessageBox.Show(
+                "Le webhook doit être une URL Discord valide du type https://discord.com/api/webhooks/…",
+                "Configuration d'envoi", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
 
         try
         {
-            using var client = new HttpClient();
-            await client.PostAsJsonAsync(_eventConfig.DiscordWebhook, payload);
+            _eventConfig.SubmissionApiUrl = apiUrl.Length == 0 ? null : apiUrl.TrimEnd('/');
+            _eventConfig.DiscordWebhook = webhook.Length == 0 ? null : webhook;
+            _settings.AutoSubmitFinishedRuns = AutoSubmitCheckBox.IsChecked == true;
+            if (participantCode.Length > 0)
+                SaveSubmissionCode(participantCode);
+            SaveEvent();
+            JsonStore.Save(_paths.SettingsFile, _settings);
+            SubmissionCodeBox.Password = "";
+            RefreshSubmissionConfigStatus();
+            StatusText.Text = "Configuration d'envoi enregistrée";
+            _ = ProcessSubmissionQueueAsync();
         }
-        catch
+        catch (Exception ex)
         {
-            StatusText.Text = "Run terminée · Discord indisponible";
+            MessageBox.Show(
+                "Impossible d'enregistrer la configuration d'envoi.\n\n" + ex.Message,
+                "Configuration d'envoi", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    private void SaveSubmissionCode(string participantCode)
+    {
+        var blob = ProtectedData.Protect(
+            Encoding.UTF8.GetBytes(participantCode),
+            SubmissionCodeEntropy,
+            DataProtectionScope.CurrentUser);
+        Directory.CreateDirectory(Path.GetDirectoryName(_paths.ProtectedSubmissionCodeFile)!);
+        var temp = _paths.ProtectedSubmissionCodeFile + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllBytes(temp, blob);
+            File.Move(temp, _paths.ProtectedSubmissionCodeFile, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+            catch { /* best-effort */ }
+        }
+    }
+
+    private string? TryLoadSubmissionCode()
+    {
+        if (!File.Exists(_paths.ProtectedSubmissionCodeFile)) return null;
+        try
+        {
+            var code = Encoding.UTF8.GetString(ProtectedData.Unprotect(
+                File.ReadAllBytes(_paths.ProtectedSubmissionCodeFile),
+                SubmissionCodeEntropy,
+                DataProtectionScope.CurrentUser));
+            return string.IsNullOrWhiteSpace(code) ? null : code.Trim();
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException)
+        {
+            throw new InvalidOperationException(
+                "Code participant illisible : fichier submission-code.dpapi altéré ou créé par un autre utilisateur Windows. Ressaisis le code dans Tentatives.", ex);
+        }
+    }
+
+    private SubmissionJob? EnqueueSubmission(RunRecord record, bool forceRetry)
+    {
+        if (record.Status != RunStatus.Finished ||
+            !OriginalRecordingCleanup.IsVerifiedConvertedFile(record.ConvertedRecording))
+            return null;
+        var job = _submissionQueue.Enqueue(record, forceRetry);
+        record.SubmissionStatus = job.IsSubmitted
+            ? SubmissionStatus.Submitted
+            : SubmissionStatus.Queued;
+        if (job.IsSubmitted)
+        {
+            record.SubmissionId = job.SubmissionId;
+            record.SubmissionUrl = job.ViewUrl;
+            record.SubmittedAt = job.SubmittedAt;
+            record.DiscordNotificationStatus = job.DiscordDelivered
+                ? DiscordNotificationStatus.Sent
+                : DiscordNotificationStatus.Pending;
+        }
+        _history.Update(record);
+        RefreshAttempts();
+        return job;
+    }
+
+    private void SubmitAttempt_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as System.Windows.Controls.Button)?.DataContext is not AttemptRow row)
+            return;
+        var record = _history.Records.FirstOrDefault(r => r.Id == row.Record.Id) ?? row.Record;
+        if (record.Status != RunStatus.Finished)
+        {
+            StatusText.Text = "Seule une run terminée peut être envoyée pour validation.";
+            return;
+        }
+        if (!OriginalRecordingCleanup.IsVerifiedConvertedFile(record.ConvertedRecording))
+        {
+            StatusText.Text = "Vidéo compressée indisponible : attends la fin de la conversion.";
+            return;
+        }
+        EnqueueSubmission(record, forceRetry: true);
+        StatusText.Text = "Tentative mise en file d'envoi";
+        _ = ProcessSubmissionQueueAsync();
+    }
+
+    private async Task ProcessSubmissionQueueAsync()
+    {
+        if (!await _submissionLock.WaitAsync(0))
+            return;
+        try
+        {
+            while (!_submissionCancellation.IsCancellationRequested &&
+                   _submissionQueue.NextPending() is { } job)
+            {
+                string? participantCode;
+                try
+                {
+                    participantCode = TryLoadSubmissionCode();
+                }
+                catch (Exception ex)
+                {
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        StatusText.Text = ex.Message;
+                        RefreshSubmissionConfigStatus();
+                    });
+                    break;
+                }
+
+                if (!Validation.IsValidSubmissionApiUrl(_eventConfig.SubmissionApiUrl) ||
+                    string.IsNullOrWhiteSpace(participantCode) ||
+                    !Validation.IsDiscordWebhook(_eventConfig.DiscordWebhook))
+                {
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        RefreshSubmissionConfigStatus();
+                        StatusText.Text =
+                            "Enregistrement en file · configuration d'envoi incomplète dans Tentatives";
+                        RefreshAttempts();
+                    });
+                    break;
+                }
+
+                var record = _history.Records.FirstOrDefault(r => r.Id == job.RunId);
+                if (record is null)
+                {
+                    job.Status = "failed";
+                    job.LastError = "Tentative introuvable dans l'historique.";
+                    job.NextRetryAt = null;
+                    _submissionQueue.Update(job);
+                    continue;
+                }
+
+                var progress = new Progress<SubmissionProgress>(value =>
+                {
+                    _submissionProgress[value.RunId] = value;
+                    _ = Dispatcher.InvokeAsync(() =>
+                    {
+                        StatusText.Text =
+                            $"{value.Stage} · {value.Percent.ToString("0", CultureInfo.CurrentCulture)} %";
+                        RefreshAttempts();
+                    });
+                });
+
+                try
+                {
+                    var service = new RecordingSubmissionService(
+                        _submissionHttpClient, _submissionQueue);
+                    var outcome = await service.ProcessAsync(
+                        record,
+                        job,
+                        _eventConfig.SubmissionApiUrl!,
+                        participantCode,
+                        _eventConfig.DiscordWebhook,
+                        progress,
+                        _submissionCancellation.Token);
+                    _history.Update(record);
+                    SaveRecordMetadata(record);
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        _submissionProgress.Remove(record.Id);
+                        StatusText.Text = outcome.FullyDelivered
+                            ? $"Tentative envoyée · lien, personne et temps publiés sur Discord · {record.Username}"
+                            : $"Vidéo envoyée, mais Discord a échoué : {outcome.DiscordError}";
+                        RefreshAttempts();
+                    });
+                }
+                catch (OperationCanceledException)
+                {
+                    _history.Update(record);
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _history.Update(record);
+                    SaveRecordMetadata(record);
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        _submissionProgress.Remove(record.Id);
+                        StatusText.Text =
+                            "Échec de l'envoi de l'enregistrement · nouvel essai automatique dans 2 minutes · " +
+                            ex.Message;
+                        RefreshAttempts();
+                    });
+                }
+            }
+        }
+        finally
+        {
+            _submissionLock.Release();
+            ScheduleSubmissionRetry();
+        }
+    }
+
+    private void ScheduleSubmissionRetry()
+    {
+        if (_submissionRetryScheduled || _submissionCancellation.IsCancellationRequested)
+            return;
+        var next = _submissionQueue.NextRetryAt();
+        if (next is null) return;
+        var delay = next.Value - DateTimeOffset.Now;
+        if (delay < TimeSpan.FromSeconds(5)) delay = TimeSpan.FromSeconds(5);
+        _submissionRetryScheduled = true;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay, _submissionCancellation.Token);
+                await Dispatcher.InvokeAsync(() => _ = ProcessSubmissionQueueAsync());
+            }
+            catch (OperationCanceledException)
+            {
+                // Fermeture du launcher.
+            }
+            finally
+            {
+                _submissionRetryScheduled = false;
+            }
+        });
+    }
+
+    private void SaveRecordMetadata(RunRecord record)
+    {
+        if (string.IsNullOrWhiteSpace(record.MetadataFile)) return;
+        try { JsonStore.Save(record.MetadataFile, record); }
+        catch { /* l'historique fait foi */ }
     }
 
     private void CheckIntegrity()
@@ -1497,15 +1785,21 @@ public partial class MainWindow : Window
     /// </summary>
     private void RefreshAttempts()
     {
-        if (_history is null || _conversionQueue is null || AttemptsList is null) return;
+        if (_history is null || _conversionQueue is null || _submissionQueue is null ||
+            AttemptsList is null) return;
         var conversionByRun = _conversionQueue.Jobs
             .GroupBy(job => job.RunId)
             .ToDictionary(group => group.Key, group => group.Last().Status, StringComparer.Ordinal);
+        var submissionByRun = _submissionQueue.Jobs
+            .GroupBy(job => job.RunId)
+            .ToDictionary(group => group.Key, group => group.Last(), StringComparer.Ordinal);
         var rows = _history.Records
             .OrderByDescending(record => record.StartedAt)
             .Select(record => new AttemptRow(
                 record,
-                conversionByRun.TryGetValue(record.Id, out var status) ? status : null))
+                conversionByRun.TryGetValue(record.Id, out var status) ? status : null,
+                submissionByRun.TryGetValue(record.Id, out var submission) ? submission : null,
+                _submissionProgress.TryGetValue(record.Id, out var progress) ? progress : null))
             .ToList();
         AttemptsList.ItemsSource = rows;
         AttemptsEmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1571,7 +1865,11 @@ public partial class MainWindow : Window
     /// <summary>Ligne de la vue Tentatives : formatage dense, aucune donnée inventée.</summary>
     private sealed class AttemptRow
     {
-        public AttemptRow(RunRecord record, string? conversionStatus)
+        public AttemptRow(
+            RunRecord record,
+            string? conversionStatus,
+            SubmissionJob? submission,
+            SubmissionProgress? submissionProgress)
         {
             Record = record;
             DateText = record.StartedAt == default
@@ -1614,6 +1912,46 @@ public partial class MainWindow : Window
                         ? "Aucune vidéo"
                         : "Fichier absent"
                 };
+
+            var submitted = submission?.IsSubmitted == true ||
+                            record.SubmissionStatus == SubmissionStatus.Submitted;
+            var discordDelivered = submission?.DiscordDelivered == true ||
+                                   record.DiscordNotificationStatus == DiscordNotificationStatus.Sent;
+            var queued = submission?.Status.Equals("queued", StringComparison.OrdinalIgnoreCase) == true ||
+                         record.SubmissionStatus == SubmissionStatus.Queued;
+            var uploading = submission?.Status.Equals("uploading", StringComparison.OrdinalIgnoreCase) == true ||
+                            record.SubmissionStatus == SubmissionStatus.Uploading;
+            var failed = submission?.Status.Equals("failed", StringComparison.OrdinalIgnoreCase) == true ||
+                         record.SubmissionStatus == SubmissionStatus.Failed;
+
+            SubmissionText = submissionProgress is not null && uploading
+                ? $"Envoi {submissionProgress.Percent.ToString("0", CultureInfo.CurrentCulture)} %"
+                : submitted && discordDelivered
+                    ? "Envoyée · Discord OK"
+                    : submitted
+                        ? "Vidéo envoyée · Discord à publier"
+                        : uploading
+                            ? "Envoi en cours"
+                            : queued
+                                ? "En file d'envoi"
+                                : failed
+                                    ? "Échec · nouvel essai auto"
+                                    : record.Status == RunStatus.Finished && CanOpen
+                                        ? "À envoyer"
+                                        : "—";
+            CanSubmit = record.Status == RunStatus.Finished && CanOpen &&
+                        !queued && !uploading && !(submitted && discordDelivered);
+            SubmitButtonText = submitted && !discordDelivered
+                ? "DISCORD"
+                : failed
+                    ? "RÉESSAYER"
+                    : submitted
+                        ? "ENVOYÉE"
+                        : queued
+                            ? "EN FILE"
+                            : uploading
+                                ? "ENVOI…"
+                                : "ENVOYER";
         }
 
         public RunRecord Record { get; }
@@ -1624,7 +1962,10 @@ public partial class MainWindow : Window
         public string TimeText { get; }
         public string SplitsText { get; }
         public string VideoText { get; }
+        public string SubmissionText { get; }
+        public string SubmitButtonText { get; }
         public bool CanOpen { get; }
+        public bool CanSubmit { get; }
 
         private static long SafeLength(string path)
         {

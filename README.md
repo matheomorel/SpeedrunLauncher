@@ -18,13 +18,13 @@ Ancien nom du projet : SpeedrunLauncher. Le nom du dépôt, l'exécutable et le 
 3. Installe/vérifie Minecraft et Fabric via CmlLib, puis démarre le jeu en session solo hors ligne (mode existant du projet, inchangé : pas de multijoueur ni de services de compte).
 4. En jeu, le bouton « Lancer la run » signale le launcher (TCP loopback, jeton éphémère, protocole v2 : `start`/`finish`/`abandon`/`reset` avec run-id, catégorie, seed, nom de monde), crée le monde survie/normal/commandes désactivées/seed imposée, et l'enregistrement démarre.
 5. Boutons launcher pendant la run : **Split**, **Abandonner**, **Terminer**. Si Minecraft se ferme pendant une run, elle est classée `GameClosed` (code 0) ou `Crashed` (code non nul). Une run retrouvée en cours au redémarrage du launcher devient `Interrupted`.
-6. Historique complet dans `history.json` (temps final, splits, statut, vidéos, métadonnées), **PB** par catégorie/seed, et menu **Tentatives** dans le launcher : liste des tentatives de la plus récente à la plus ancienne, état de conversion, taille de la vidéo compressée, clic sur la ligne ou bouton **Ouvrir** pour lancer l'enregistrement compressé dans le lecteur par défaut. Aucun repli sur l'original non compressé.
+6. Historique complet dans `history.json` (temps final, splits, statut, vidéos, métadonnées), **PB** par catégorie/seed, et menu **Tentatives** dans le launcher : liste des tentatives de la plus récente à la plus ancienne, état de conversion, taille de la vidéo compressée, état d'envoi, clic sur la ligne ou bouton **Ouvrir** pour lancer l'enregistrement compressé dans le lecteur par défaut, bouton **Envoyer** pour soumettre manuellement. Aucun repli sur l'original non compressé.
 7. **Timer en jeu intégré** au mod Fabric (`RunTimer` + `HudTimerMixin`) : le datapack du mod tiers `timer-for-speedruns` ne se chargeait pas sans Fabric API / Resource Loader, donc rien ne s'affichait. Le chronomètre HUD Chrono ISEN est armé au clic « Lancer la run », démarre à la première frame dans le monde, continue pendant la pause et se réinitialise au retour au menu titre.
 8. Pendant une run, le bouton **World Options...** du menu pause Échap est retiré pour empêcher de changer difficulté, mode de jeu ou commandes en pleine run. Hors run, le menu pause reste celui de vanilla.
 9. Enregistrement FFmpeg de la **fenêtre Minecraft uniquement** (`gdigrab title=<titre exact>` de la fenêtre du processus de jeu lancé, jamais le bureau entier en repli silencieux : fenêtre introuvable = erreur claire, pas d'enregistrement). FPS et périphérique audio DirectShow optionnel configurables (`settings.json`). Conversion 720p/30 FPS H.264 + AAC en **file d'attente persistante** (`conversion-queue.json`) : une conversion interrompue par un crash repart au prochain démarrage. **Après conversion réussie et vérifiée** (fichier présent, taille > 0), l'enregistrement original non compressé est supprimé et l'historique est marqué (`originalRecordingDeleted`) ; jamais de suppression si la conversion est absente, vide, en cours ou en échec. Métadonnées JSON écrites à côté de chaque vidéo.
 10. Skin PNG 64×64 ou 64×32 importé, prévisualisé et **appliqué localement** via un resource pack de l'instance isolée (`resourcepacks\speedrunlauncher-skin.zip`), sans aucun service de compte.
 11. Catégories/seeds multiples dans `event.json` (voir ci-dessous), sélection dans l'interface.
-12. Webhook Discord optionnel existant : envoi des métadonnées (pseudo, catégorie, seed, version, temps launcher, statut). Aucun bot Discord n'est créé ou modifié par ce projet.
+12. **Envoi automatique des enregistrements** : dès qu'une run terminée est convertie, le launcher met la vidéo compressée en file, calcule son SHA-256, l'envoie en parties reprenables vers le stockage privé via l'API de soumission configurée, puis publie sur Discord par webhook un message contenant le lien de la vidéo, la personne et le temps. Fermeture ou coupure pendant l'upload : reprise des parties manquantes au prochain lancement. Échec Discord après réception de la vidéo : seul le message est réessayé. Configuration dans l'onglet Tentatives (API HTTPS, code participant protégé par DPAPI, webhook Discord, envoi auto activé par défaut). Contrat serveur complet dans `SUBMISSION_API.md`. Aucun bot Discord n'est créé ou modifié par ce projet pour le moment.
 
 ## Configuration
 
@@ -33,8 +33,10 @@ Fichiers dans `%LOCALAPPDATA%\SpeedrunLauncher` :
 | Fichier | Rôle |
 |---|---|
 | `profile.json` | pseudo, skin |
-| `settings.json` | RAM, Java, résolution, plein écran, dossier d'instance, enregistrement |
-| `event.json` | catégories, seeds, webhook Discord optionnel |
+| `settings.json` | RAM, Java, résolution, plein écran, dossier d'instance, enregistrement, envoi automatique |
+| `event.json` | catégories, seeds, API d'envoi, webhook Discord |
+| `submission-queue.json` | file d'envoi des vidéos, parties déjà envoyées, reprise |
+| `submission-code.dpapi` | code participant protégé par DPAPI (Windows), jamais en clair |
 | `history.json` | historique des runs |
 | `conversion-queue.json` | file de conversion vidéo |
 | `mods\` | pack officiel chiffré `mods.pack` (aucun jar en clair déposé) |
@@ -51,11 +53,12 @@ Exemple `event.json` :
     { "id": "any-set-seed", "name": "Any% Set Seed", "seed": "3970080857894574269", "minecraftVersion": "26.3" },
     { "id": "any-set-seed-alt", "name": "Any% Set Seed (alt)", "seed": "12345", "minecraftVersion": "26.3" }
   ],
+  "submissionApiUrl": "https://chrono.example.fr",
   "discordWebhook": ""
 }
 ```
 
-Ne commitez jamais `event.json` avec un vrai webhook : il est dans `.gitignore`.
+Ne commitez jamais `event.json` avec un vrai webhook : il est dans `.gitignore`. Le code participant ne va pas dans `event.json` : il est saisi dans l'onglet Tentatives et protégé localement par DPAPI.
 
 ## Prérequis
 
@@ -90,7 +93,7 @@ Installeur Inno Setup : compiler `SpeedrunLauncherSetup.iss` après le publish (
 ## Structure
 
 - `SpeedrunLauncher` : interface WPF (fenêtre, lancement, enregistrement, signaux).
-- `SpeedrunLauncher.Core` : logique testable sans WPF/Minecraft (réglages, catégories, manifeste strict, historique/PB/splits, machine à états de run, arguments FFmpeg, file de conversion, protocole signal v2, skin resource pack).
+- `SpeedrunLauncher.Core` : logique testable sans WPF/Minecraft (réglages, catégories, manifeste strict, historique/PB/splits, machine à états de run, arguments FFmpeg, file de conversion, envoi reprenable des enregistrements, notification Discord, protocole signal v2, skin resource pack).
 - `SpeedrunLauncher.Tests` : tests console autonomes du Core (aucune dépendance de test à télécharger).
 - `SpeedrunLauncherMod` : mod Fabric menu + création de monde + signal v2, Gradle Wrapper 9.9.0 (checksum de distribution épinglé).
 
@@ -101,7 +104,7 @@ Installeur Inno Setup : compiler `SpeedrunLauncherSetup.iss` après le publish (
 - Le skin est appliqué localement dans l'instance isolée uniquement ; ce n'est pas un skin de compte.
 - L'audio n'est capturé que si un périphérique DirectShow est renseigné dans `settings.json`.
 - Les contrôles locaux ne garantissent pas à eux seuls l'absence de triche ; validation par les organisateurs toujours nécessaire.
-- Le bot Discord et le stockage/transmission des vidéos restent hors périmètre de ce dépôt.
+- Le client d'envoi du launcher est prêt, mais l'API serveur, le stockage privé, la distribution des codes participants et le salon Discord de validation doivent encore être déployés côté organisateur (voir `SUBMISSION_API.md`). Le bot Discord viendra plus tard, séparément ; en attendant, le launcher publie le lien par webhook après réception complète de la vidéo.
 
 ## Pack de mods chiffré (.pack)
 

@@ -10,6 +10,12 @@ public sealed class LauncherSettings
     public bool FullScreen { get; set; }
     public string? InstanceDirectory { get; set; }
     public string SelectedCategoryId { get; set; } = "any-set-seed";
+    /// <summary>
+    /// Envoi automatique de l'enregistrement compressé dès qu'une run
+    /// terminée est convertie. L'envoi reste en file tant que l'API, le code
+    /// participant ou le webhook Discord ne sont pas configurés.
+    /// </summary>
+    public bool AutoSubmitFinishedRuns { get; set; } = true;
     public RecordingSettings Recording { get; set; } = new();
 
     public LauncherSettings Normalized()
@@ -69,6 +75,12 @@ public sealed class EventConfig
     public string Version { get; set; } = "26.3";
     public string Seed { get; set; } = "3970080857894574269";
     public string? DiscordWebhook { get; set; }
+    /// <summary>
+    /// Base HTTPS de l'API de soumission des enregistrements, par exemple
+    /// https://chrono.example.fr. Le launcher y demande des URLs d'upload
+    /// temporaires ; aucun secret de stockage n'est intégré au launcher.
+    /// </summary>
+    public string? SubmissionApiUrl { get; set; }
     public List<CategoryDefinition> Categories { get; set; } = new();
 
     public EventConfig Normalized()
@@ -93,6 +105,9 @@ public sealed class EventConfig
         Version = first.MinecraftVersion;
         Seed = first.Seed;
         DiscordWebhook = string.IsNullOrWhiteSpace(DiscordWebhook) ? null : DiscordWebhook.Trim();
+        SubmissionApiUrl = string.IsNullOrWhiteSpace(SubmissionApiUrl)
+            ? null
+            : SubmissionApiUrl.Trim().TrimEnd('/');
         return this;
     }
 

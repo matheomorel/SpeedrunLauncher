@@ -1,0 +1,53 @@
+name: Build Chrono ISEN
+
+on:
+  push:
+    branches:
+      - main
+      - "muse/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      - name: Installer .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Tests Core
+        run: dotnet run --project SpeedrunLauncher.Tests -c Release
+
+      - name: Build Release
+        run: dotnet build SpeedrunLauncher.sln -c Release
+
+      - name: Publier le launcher Windows
+        run: >
+          dotnet publish SpeedrunLauncher -c Release -r win-x64
+          --self-contained false
+          -o artifacts/ChronoISEN
+
+      - name: Vérifier qu'aucun jar en clair n'est publié
+        shell: pwsh
+        run: |
+          $jars = Get-ChildItem artifacts/ChronoISEN -Recurse -Filter *.jar
+          if ($jars) {
+            $jars | ForEach-Object { Write-Error "Jar en clair publié : $($_.FullName)" }
+            exit 1
+          }
+          Compress-Archive -Path artifacts/ChronoISEN/* -DestinationPath artifacts/chrono-isen-windows.zip -Force
+
+      - name: Envoyer le build
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrono-isen-windows
+          path: artifacts/chrono-isen-windows.zip
+          if-no-files-found: error

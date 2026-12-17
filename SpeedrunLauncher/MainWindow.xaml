@@ -43,7 +43,7 @@
                         BorderBrush="#4A4A4A" BorderThickness="1"
                         FontSize="12" FontWeight="ExtraBold" Cursor="Hand"/>
             </StackPanel>
-            <TextBlock Grid.Column="2" Text="2.1.0" FontSize="12"
+            <TextBlock Grid.Column="2" Text="2.2.0" FontSize="12"
                        Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
                        Typography.NumeralAlignment="Tabular"/>
         </Grid>
@@ -200,6 +200,7 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
                 <Grid Grid.Row="0">
@@ -209,23 +210,80 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel>
                         <TextBlock Text="Tentatives" FontSize="21" FontWeight="Bold"/>
-                        <TextBlock Text="Historique des runs · clic sur une ligne ou OUVRIR pour lire la vidéo compressée."
+                        <TextBlock Text="Historique des runs · envoi automatique de la vidéo compressée, puis lien, personne et temps sur Discord."
                                    Foreground="{StaticResource MutedBrush}" Margin="0,5,0,0"/>
                     </StackPanel>
                     <TextBlock x:Name="AttemptsCountText" Grid.Column="1" FontSize="12"
                                Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
                                Typography.NumeralAlignment="Tabular"/>
                 </Grid>
-                <Grid Grid.Row="1" Margin="8,18,26,6">
+                <Border Grid.Row="1" Background="{StaticResource PanelAltBrush}" CornerRadius="2"
+                        Padding="14" Margin="0,18,0,0">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="190"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="230"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="API D'ENVOI (HTTPS)"
+                                   FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                        <TextBlock Grid.Row="0" Grid.Column="2" Text="CODE PARTICIPANT"
+                                   FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                        <TextBlock Grid.Row="0" Grid.Column="4" Text="WEBHOOK DISCORD"
+                                   FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                        <TextBox x:Name="SubmissionApiUrlBox" Grid.Row="1" Grid.Column="0"
+                                 Height="36" Margin="0,7,0,0" Padding="9,7" FontSize="12"
+                                 Background="{StaticResource PanelBrush}"
+                                 Foreground="{StaticResource TextBrush}"
+                                 BorderBrush="#3A3A3A" BorderThickness="1"/>
+                        <PasswordBox x:Name="SubmissionCodeBox" Grid.Row="1" Grid.Column="2"
+                                     Height="36" Margin="0,7,0,0" Padding="9,7" FontSize="12"
+                                     Background="{StaticResource PanelBrush}"
+                                     Foreground="{StaticResource TextBrush}"
+                                     BorderBrush="#3A3A3A" BorderThickness="1"/>
+                        <PasswordBox x:Name="DiscordWebhookBox" Grid.Row="1" Grid.Column="4"
+                                     Height="36" Margin="0,7,0,0" Padding="9,7" FontSize="12"
+                                     Background="{StaticResource PanelBrush}"
+                                     Foreground="{StaticResource TextBrush}"
+                                     BorderBrush="#3A3A3A" BorderThickness="1"/>
+                        <CheckBox x:Name="AutoSubmitCheckBox" Grid.Row="1" Grid.Column="6"
+                                  Content="ENVOI AUTO" IsChecked="True"
+                                  Foreground="{StaticResource TextBrush}" FontSize="11"
+                                  FontWeight="Bold" VerticalAlignment="Center" Margin="0,7,0,0"/>
+                        <Button Grid.Row="1" Grid.Column="8" Content="ENREGISTRER"
+                                Width="112" Height="36" Margin="0,7,0,0"
+                                Click="SaveSubmissionConfig_Click"
+                                Background="{StaticResource AccentBrush}" Foreground="#111111"
+                                BorderThickness="0" FontSize="11" FontWeight="ExtraBold"
+                                Cursor="Hand"/>
+                        <TextBlock x:Name="SubmissionConfigStatusText" Grid.Row="2" Grid.Column="0"
+                                   Grid.ColumnSpan="9" FontSize="11"
+                                   Foreground="{StaticResource MutedBrush}" Margin="0,9,0,0"
+                                   TextWrapping="Wrap"/>
+                    </Grid>
+                </Border>
+                <Grid Grid.Row="2" Margin="8,18,26,6">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="130"/>
-                        <ColumnDefinition Width="150"/>
-                        <ColumnDefinition Width="155"/>
                         <ColumnDefinition Width="118"/>
-                        <ColumnDefinition Width="88"/>
+                        <ColumnDefinition Width="132"/>
+                        <ColumnDefinition Width="140"/>
+                        <ColumnDefinition Width="105"/>
+                        <ColumnDefinition Width="82"/>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="145"/>
-                        <ColumnDefinition Width="92"/>
+                        <ColumnDefinition Width="128"/>
+                        <ColumnDefinition Width="132"/>
+                        <ColumnDefinition Width="172"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="DATE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
                     <TextBlock Grid.Column="1" Text="CATÉGORIE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
@@ -233,9 +291,10 @@
                     <TextBlock Grid.Column="3" Text="STATUT" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
                     <TextBlock Grid.Column="4" Text="TEMPS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
                     <TextBlock Grid.Column="5" Text="SPLITS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
-                    <TextBlock Grid.Column="6" Text="VIDÉO COMPRESSÉE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                    <TextBlock Grid.Column="6" Text="VIDÉO" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
+                    <TextBlock Grid.Column="7" Text="ENVOI" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedBrush}"/>
                 </Grid>
-                <Grid Grid.Row="2">
+                <Grid Grid.Row="3">
                     <ListBox x:Name="AttemptsList" Background="Transparent" BorderThickness="0"
                              Foreground="{StaticResource TextBrush}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -263,14 +322,15 @@
                             <DataTemplate>
                                 <Grid Margin="8,7">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="130"/>
-                                        <ColumnDefinition Width="150"/>
-                                        <ColumnDefinition Width="155"/>
                                         <ColumnDefinition Width="118"/>
-                                        <ColumnDefinition Width="88"/>
+                                        <ColumnDefinition Width="132"/>
+                                        <ColumnDefinition Width="140"/>
+                                        <ColumnDefinition Width="105"/>
+                                        <ColumnDefinition Width="82"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="145"/>
-                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="128"/>
+                                        <ColumnDefinition Width="132"/>
+                                        <ColumnDefinition Width="172"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="{Binding DateText}" FontSize="12"
                                                VerticalAlignment="Center" Margin="0,0,8,0"
@@ -291,13 +351,24 @@
                                                Typography.NumeralAlignment="Tabular"/>
                                     <TextBlock Grid.Column="6" Text="{Binding VideoText}" FontSize="12"
                                                VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap"/>
-                                    <Button Grid.Column="7" Content="OUVRIR" Width="84" Height="30"
-                                            HorizontalAlignment="Right" VerticalAlignment="Center"
-                                            Click="OpenAttempt_Click"
-                                            Background="{StaticResource PanelAltBrush}"
-                                            Foreground="{StaticResource TextBrush}"
-                                            BorderBrush="#4A4A4A" BorderThickness="1"
-                                            FontSize="11" FontWeight="Bold" Cursor="Hand"/>
+                                    <TextBlock Grid.Column="7" Text="{Binding SubmissionText}" FontSize="12"
+                                               VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap"/>
+                                    <StackPanel Grid.Column="8" Orientation="Horizontal"
+                                                HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Button Content="OUVRIR" Width="76" Height="30"
+                                                Click="OpenAttempt_Click"
+                                                IsEnabled="{Binding CanOpen}"
+                                                Background="{StaticResource PanelAltBrush}"
+                                                Foreground="{StaticResource TextBrush}"
+                                                BorderBrush="#4A4A4A" BorderThickness="1"
+                                                FontSize="11" FontWeight="Bold" Cursor="Hand"/>
+                                        <Button Content="{Binding SubmitButtonText}" Width="88" Height="30"
+                                                Margin="8,0,0,0" Click="SubmitAttempt_Click"
+                                                IsEnabled="{Binding CanSubmit}"
+                                                Background="{StaticResource AccentBrush}"
+                                                Foreground="#111111" BorderThickness="0"
+                                                FontSize="11" FontWeight="ExtraBold" Cursor="Hand"/>
+                                    </StackPanel>
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -316,7 +387,7 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="CHRONO ISEN · 2.1.0"
+                <TextBlock Text="CHRONO ISEN · 2.2.0"
                            FontSize="10" FontWeight="Bold"
                            Foreground="{StaticResource MutedBrush}"/>
                 <TextBlock x:Name="StatusText" Text="En attente de configuration"

@@ -28,6 +28,11 @@ Desktop.ini
 *.env
 event.json
 profile.json
+settings.json
+history.json
+submission-queue.json
+submission-code.dpapi
+pack-key.dpapi
 config.local.json
 *.local.json
 

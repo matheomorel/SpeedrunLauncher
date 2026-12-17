@@ -1,4 +1,7 @@
 using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
 using SpeedrunLauncher.Core;
 
 var failures = new List<string>();
@@ -312,10 +315,259 @@ try
         EncryptedModPack.VerifyWithPassphrase(passphrasePack, "mauvaise-phrase"));
     EncryptedModPack.CleanupInstanceMods(encryptedInstanceMods);
 
+    // Envoi automatique des enregistrements + notification Discord
+    Check("API envoi HTTPS valide", Validation.IsValidSubmissionApiUrl("https://chrono.example.fr"));
+    Check("API envoi HTTP localhost valide", Validation.IsValidSubmissionApiUrl("http://localhost:8787"));
+    Check("API envoi HTTP distant refusée", !Validation.IsValidSubmissionApiUrl("http://chrono.example.fr"));
+    Check("API envoi avec identifiants refusée",
+        !Validation.IsValidSubmissionApiUrl("https://user:pass@chrono.example.fr"));
+
+    var submissionVideo = Path.Combine(root, "submission_720p30.mp4");
+    var submissionBytes = Encoding.ASCII.GetBytes("0123456789");
+    File.WriteAllBytes(submissionVideo, submissionBytes);
+    var submissionRecord = new RunRecord
+    {
+        Username = "Matheo_83",
+        CategoryId = "any-set-seed",
+        CategoryName = "Any% Set Seed",
+        Seed = "3970080857894574269",
+        MinecraftVersion = "26.3",
+        StartedAt = now.AddMinutes(-10),
+        EndedAt = now,
+        FinalTimeMilliseconds = 600000,
+        Status = RunStatus.Finished,
+        ConvertedRecording = submissionVideo
+    };
+    var submissionQueueFile = Path.Combine(root, "submission-queue.json");
+    var submissionQueue = new SubmissionQueue(submissionQueueFile);
+    var submissionJob = submissionQueue.Enqueue(submissionRecord);
+    submissionJob.Status = "uploading";
+    submissionQueue.Update(submissionJob);
+    var recoveredSubmissionQueue = new SubmissionQueue(submissionQueueFile);
+    Check("envoi interrompu remis en file au redémarrage",
+        recoveredSubmissionQueue.Find(submissionRecord.Id)?.Status == "queued");
+    submissionQueue = recoveredSubmissionQueue;
+    submissionJob = submissionQueue.Find(submissionRecord.Id)!;
+
+    var fakeHandler = new FakeSubmissionHandler { FailFirstPartOnce = true };
+    using var submissionHttp = new HttpClient(fakeHandler) { Timeout = Timeout.InfiniteTimeSpan };
+    var submissionService = new RecordingSubmissionService(
+        submissionHttp,
+        submissionQueue,
+        new SubmissionClientOptions
+        {
+            MaxAttemptsPerRequest = 3,
+            DelayAsync = (_, _) => Task.CompletedTask
+        });
+    var progressValues = new List<SubmissionProgress>();
+    var outcome = await submissionService.ProcessAsync(
+        submissionRecord,
+        submissionJob,
+        "https://api.example.test",
+        "code-participant-test",
+        "https://discord.com/api/webhooks/123/abc",
+        new SyncProgress(progressValues.Add));
+    Check("envoi automatique complet jusqu'à Discord", outcome.FullyDelivered);
+    Check("vidéo envoyée en parties dans l'ordre",
+        fakeHandler.StoredBytes().SequenceEqual(submissionBytes));
+    Check("partie en échec temporaire réessayée", fakeHandler.PartAttempts[1] == 2);
+    Check("code participant envoyé seulement à l'API",
+        fakeHandler.ApiAuthorization == "Bearer code-participant-test" &&
+        fakeHandler.StorageAuthorizationSeen == false);
+    Check("clé d'idempotence run + hash",
+        fakeHandler.IdempotencyKey is not null &&
+        fakeHandler.IdempotencyKey.StartsWith(submissionRecord.Id + ":") &&
+        fakeHandler.IdempotencyKey.Length == submissionRecord.Id.Length + 1 + 64);
+    Check("historique marqué envoyé avec lien",
+        submissionRecord.SubmissionStatus == SubmissionStatus.Submitted &&
+        submissionRecord.SubmissionUrl == "https://videos.example.test/watch/sub-1" &&
+        submissionRecord.DiscordNotificationStatus == DiscordNotificationStatus.Sent &&
+        submissionRecord.DiscordMessageId == "discord-message-1");
+    Check("message Discord contient lien, personne et temps",
+        fakeHandler.DiscordPayload is not null &&
+        fakeHandler.DiscordPayload.Contains("https://videos.example.test/watch/sub-1") &&
+        fakeHandler.DiscordPayload.Contains("Matheo\\\\_83") &&
+        fakeHandler.DiscordPayload.Contains("10:00.000") &&
+        fakeHandler.DiscordPayload.Contains("allowed_mentions"));
+    Check("progression d'envoi rapportée",
+        progressValues.Count > 0 && progressValues.Last().Percent == 100);
+
+    var partAttemptsAfterSuccess = fakeHandler.PartAttempts.Values.Sum();
+    var discordAttemptsAfterSuccess = fakeHandler.DiscordAttempts;
+    var secondOutcome = await submissionService.ProcessAsync(
+        submissionRecord,
+        submissionJob,
+        "https://api.example.test",
+        "code-participant-test",
+        "https://discord.com/api/webhooks/123/abc");
+    Check("second passage idempotent : aucun réupload, aucun doublon Discord",
+        secondOutcome.FullyDelivered &&
+        fakeHandler.PartAttempts.Values.Sum() == partAttemptsAfterSuccess &&
+        fakeHandler.DiscordAttempts == discordAttemptsAfterSuccess);
+
+    // Reprise : partie 1 déjà envoyée avant fermeture du launcher.
+    var resumeRecord = new RunRecord
+    {
+        Username = "Resume",
+        CategoryId = "any-set-seed",
+        CategoryName = "Any% Set Seed",
+        Seed = "123",
+        StartedAt = now.AddMinutes(-10),
+        EndedAt = now,
+        FinalTimeMilliseconds = 600000,
+        Status = RunStatus.Finished,
+        ConvertedRecording = submissionVideo
+    };
+    var resumeQueue = new SubmissionQueue(Path.Combine(root, "submission-resume.json"));
+    var resumeJob = resumeQueue.Enqueue(resumeRecord);
+    resumeJob.CompletedParts.Add(new SubmissionPartReceipt
+    {
+        PartNumber = 1,
+        ETag = "etag1",
+        SizeBytes = 4
+    });
+    resumeQueue.Update(resumeJob);
+    var resumeHandler = new FakeSubmissionHandler();
+    using var resumeHttp = new HttpClient(resumeHandler) { Timeout = Timeout.InfiniteTimeSpan };
+    var resumeService = new RecordingSubmissionService(
+        resumeHttp, resumeQueue,
+        new SubmissionClientOptions { DelayAsync = (_, _) => Task.CompletedTask });
+    var resumeOutcome = await resumeService.ProcessAsync(
+        resumeRecord, resumeJob, "https://api.example.test", "code-test",
+        "https://discord.com/api/webhooks/123/abc");
+    Check("reprise sans renvoyer les parties terminées",
+        resumeOutcome.FullyDelivered && !resumeHandler.PartAttempts.ContainsKey(1) &&
+        resumeHandler.PartAttempts.ContainsKey(2) && resumeHandler.PartAttempts.ContainsKey(3));
+
+    // Discord échoue après upload : seul le message est réessayé.
+    var discordRetryRecord = new RunRecord
+    {
+        Username = "DiscordRetry",
+        CategoryId = "any-set-seed",
+        CategoryName = "Any% Set Seed",
+        Seed = "123",
+        StartedAt = now.AddMinutes(-10),
+        EndedAt = now,
+        FinalTimeMilliseconds = 600000,
+        Status = RunStatus.Finished,
+        ConvertedRecording = submissionVideo
+    };
+    var discordRetryQueue = new SubmissionQueue(Path.Combine(root, "submission-discord-retry.json"));
+    var discordRetryJob = discordRetryQueue.Enqueue(discordRetryRecord);
+    var discordRetryHandler = new FakeSubmissionHandler { FailDiscord = true };
+    using var discordRetryHttp = new HttpClient(discordRetryHandler)
+    {
+        Timeout = Timeout.InfiniteTimeSpan
+    };
+    var discordRetryService = new RecordingSubmissionService(
+        discordRetryHttp, discordRetryQueue,
+        new SubmissionClientOptions { DelayAsync = (_, _) => Task.CompletedTask });
+    var discordFailedOutcome = await discordRetryService.ProcessAsync(
+        discordRetryRecord, discordRetryJob, "https://api.example.test", "code-test",
+        "https://discord.com/api/webhooks/123/abc");
+    var uploadsBeforeDiscordRetry = discordRetryHandler.PartAttempts.Values.Sum();
+    discordRetryHandler.FailDiscord = false;
+    discordRetryJob.NextRetryAt = null;
+    discordRetryQueue.Update(discordRetryJob);
+    var discordRetriedOutcome = await discordRetryService.ProcessAsync(
+        discordRetryRecord, discordRetryJob, "https://api.example.test", "code-test",
+        "https://discord.com/api/webhooks/123/abc");
+    Check("échec Discord après upload : message seul réessayé",
+        discordFailedOutcome.DiscordError is not null &&
+        discordRetriedOutcome.FullyDelivered &&
+        discordRetryHandler.PartAttempts.Values.Sum() == uploadsBeforeDiscordRetry &&
+        discordRetryHandler.DiscordAttempts == 2);
+
     Console.WriteLine($"\n{passed} tests réussis, {failures.Count} échec(s).");
     return failures.Count == 0 ? 0 : 1;
 }
 finally
 {
     try { Directory.Delete(root, recursive: true); } catch { }
+}
+
+sealed class FakeSubmissionHandler : HttpMessageHandler
+{
+    public bool FailFirstPartOnce { get; set; }
+    public bool FailDiscord { get; set; }
+    public string? ApiAuthorization { get; private set; }
+    public string? IdempotencyKey { get; private set; }
+    public bool StorageAuthorizationSeen { get; private set; }
+    public string? DiscordPayload { get; private set; }
+    public int DiscordAttempts { get; private set; }
+    public Dictionary<int, int> PartAttempts { get; } = new();
+    private readonly Dictionary<int, byte[]> _parts = new();
+
+    public byte[] StoredBytes() =>
+        _parts.OrderBy(p => p.Key).SelectMany(p => p.Value).ToArray();
+
+    protected override async Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var uri = request.RequestUri!;
+        if (uri.Host == "api.example.test" && uri.AbsolutePath == "/v1/submissions")
+        {
+            ApiAuthorization = request.Headers.Authorization?.ToString();
+            IdempotencyKey = request.Headers.TryGetValues("Idempotency-Key", out var values)
+                ? values.FirstOrDefault()
+                : null;
+            return Json("""
+                {
+                  "submissionId": "sub-1",
+                  "uploadId": "upload-1",
+                  "status": "uploading",
+                  "partSizeBytes": 4,
+                  "parts": [
+                    { "partNumber": 1, "uploadUrl": "https://storage.example.test/part1" },
+                    { "partNumber": 2, "uploadUrl": "https://storage.example.test/part2" },
+                    { "partNumber": 3, "uploadUrl": "https://storage.example.test/part3" }
+                  ],
+                  "completedParts": []
+                }
+                """);
+        }
+        if (uri.Host == "api.example.test" &&
+            uri.AbsolutePath == "/v1/submissions/sub-1/complete")
+        {
+            return Json("""
+                {
+                  "submissionId": "sub-1",
+                  "status": "submitted",
+                  "viewUrl": "https://videos.example.test/watch/sub-1",
+                  "submittedAt": "2026-12-17T08:00:00+01:00"
+                }
+                """);
+        }
+        if (uri.Host == "storage.example.test")
+        {
+            StorageAuthorizationSeen |= request.Headers.Authorization is not null;
+            var partNumber = int.Parse(uri.AbsolutePath.Replace("/part", ""));
+            PartAttempts[partNumber] = PartAttempts.GetValueOrDefault(partNumber) + 1;
+            if (FailFirstPartOnce && partNumber == 1 && PartAttempts[partNumber] == 1)
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            _parts[partNumber] = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+            var response = new HttpResponseMessage(HttpStatusCode.OK);
+            response.Headers.ETag = new EntityTagHeaderValue($"\"etag{partNumber}\"");
+            return response;
+        }
+        if (uri.Host == "discord.com")
+        {
+            DiscordAttempts++;
+            DiscordPayload = await request.Content!.ReadAsStringAsync(cancellationToken);
+            if (FailDiscord)
+                return new HttpResponseMessage(HttpStatusCode.BadRequest);
+            return Json("""{ "id": "discord-message-1" }""");
+        }
+        return new HttpResponseMessage(HttpStatusCode.NotFound);
+    }
+
+    private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(body, Encoding.UTF8, "application/json")
+    };
+}
+
+sealed class SyncProgress(Action<SubmissionProgress> callback) : IProgress<SubmissionProgress>
+{
+    public void Report(SubmissionProgress value) => callback(value);
 }

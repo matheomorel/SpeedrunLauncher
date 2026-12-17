@@ -18,6 +18,9 @@ public sealed class LauncherPaths
     public string EventFile => Path.Combine(DataDirectory, "event.json");
     public string SettingsFile => Path.Combine(DataDirectory, "settings.json");
     public string HistoryFile => Path.Combine(DataDirectory, "history.json");
+    public string SubmissionQueueFile => Path.Combine(DataDirectory, "submission-queue.json");
+    /// <summary>Code participant protégé par DPAPI côté WPF, jamais en clair.</summary>
+    public string ProtectedSubmissionCodeFile => Path.Combine(DataDirectory, "submission-code.dpapi");
     public string SkinFile => Path.Combine(DataDirectory, "skin.png");
     public string PackDirectory => Path.Combine(DataDirectory, "mods");
     public string ManifestFile => Path.Combine(PackDirectory, "manifest.json");
@@ -84,6 +87,20 @@ public static class Validation
         (uri.Host.Equals("discord.com", StringComparison.OrdinalIgnoreCase) ||
          uri.Host.Equals("discordapp.com", StringComparison.OrdinalIgnoreCase)) &&
         uri.AbsolutePath.StartsWith("/api/webhooks/", StringComparison.Ordinal);
+
+    /// <summary>
+    /// API de soumission : HTTPS obligatoire, sauf HTTP loopback pour le
+    /// développement local. Aucun identifiant dans l'URL.
+    /// </summary>
+    public static bool IsValidSubmissionApiUrl(string? url)
+    {
+        if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (!string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment))
+            return false;
+        if (uri.Scheme == Uri.UriSchemeHttps) return true;
+        return uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback;
+    }
 
     public static (int Width, int Height) ReadPngSize(ReadOnlySpan<byte> header)
     {
