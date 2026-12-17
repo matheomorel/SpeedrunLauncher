@@ -7,20 +7,41 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>SpeedrunLauncher</AssemblyName>
     <RootNamespace>SpeedrunLauncher</RootNamespace>
+    <ApplicationIcon>logo.ico</ApplicationIcon>
+    <Product>Chrono ISEN</Product>
+    <AssemblyTitle>Chrono ISEN</AssemblyTitle>
+    <Version>2.4.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CmlLib.Core" Version="4.1.0" />
+    <!-- DPAPI CurrentUser : protection de la clé AES du pack chiffré (pack-key.dpapi). -->
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <ProjectReference Include="..\SpeedrunLauncher.Core\SpeedrunLauncher.Core.csproj" />
   </ItemGroup>
-  <ItemGroup Condition="Exists('..\SpeedrunLauncherMod\build\libs\speedrunlauncher-menu-1.0.0.jar')">
-    <Content Include="..\SpeedrunLauncherMod\build\libs\speedrunlauncher-menu-1.0.0.jar"
-             Link="mods\speedrunlauncher-menu-1.0.0.jar"
+  <!-- Aucun jar en clair n'est copié dans la sortie ni au publish : les mods
+       vivent dans le pack chiffré mods.pack (voir EncryptedModPack).
+       LIMITE DISTRIBUTION : un mods.pack pré-généré déposé à côté du projet
+       (SpeedrunLauncher/mods.pack) est copié tel quel, mais il n'est
+       déchiffrable que par la clé AES qui l'a créé. Côté participant, la clé
+       est générée une fois puis protégée par DPAPI CurrentUser : un pack
+       pré-généré sur un autre poste/utilisateur ne s'ouvrira donc pas, et le
+       premier lancement le signalera clairement puis tentera de créer un pack
+       local depuis les jars sources (build/libs du mod, timer dans
+       Téléchargements avec SHA-1 vérifié). Pour distribuer un pack fermé
+       avant l'événement, utiliser le mode phrase secrète du Core
+       (CreateWithPassphrase) plutôt qu'une clé locale. -->
+  <ItemGroup>
+    <Content Remove="**\*.jar" />
+    <None Remove="**\*.jar" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('mods.pack')">
+    <Content Include="mods.pack"
+             Link="mods.pack"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
-  <ItemGroup Condition="Exists('$(APPDATA)\.minecraft\mods\timer-for-speedruns-v1.4.4.jar')">
-    <Content Include="$(APPDATA)\.minecraft\mods\timer-for-speedruns-v1.4.4.jar"
-             Link="mods\timer-for-speedruns-v1.4.4.jar"
-             CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest" />
+  <ItemGroup>
+    <Resource Include="logo.png" />
+    <None Include="logo.ico" />
   </ItemGroup>
 </Project>

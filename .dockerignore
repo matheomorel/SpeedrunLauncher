@@ -1,0 +1,9 @@
+.git
+**/bin
+**/obj
+artifacts
+data
+.env
+*.zip
+*.exe
+*.jar

@@ -1,6 +1,6 @@
-#define AppName "Speedrun Launcher"
-#define AppVersion "2.0.0"
-#define AppPublisher "Speedrun Launcher"
+#define AppName "Chrono ISEN"
+#define AppVersion "2.4.1"
+#define AppPublisher "ISEN Engineering"
 #define AppExeName "SpeedrunLauncher.exe"
 #define PublishDir "SpeedrunLauncher\bin\Release\net8.0-windows\win-x64\publish-fixed"
 
@@ -9,14 +9,14 @@ AppId={{A7A4BBDD-5104-4B5A-97DE-0FE94BB0E450}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
-DefaultDirName={localappdata}\Programs\SpeedrunLauncher
+DefaultDirName={localappdata}\Programs\ChronoISEN
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 OutputDir=.
-OutputBaseFilename=SpeedrunLauncherSetup
+OutputBaseFilename=ChronoISEN-Setup-{#AppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern

@@ -3,12 +3,12 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              StartupUri="MainWindow.xaml">
     <Application.Resources>
-        <Color x:Key="BackgroundColor">#101512</Color>
-        <Color x:Key="PanelColor">#19221C</Color>
-        <Color x:Key="PanelAltColor">#202C23</Color>
-        <Color x:Key="AccentColor">#55D477</Color>
-        <Color x:Key="TextColor">#F1F5F2</Color>
-        <Color x:Key="MutedColor">#A5B2A8</Color>
+        <Color x:Key="BackgroundColor">#111111</Color>
+        <Color x:Key="PanelColor">#1A1A1A</Color>
+        <Color x:Key="PanelAltColor">#242424</Color>
+        <Color x:Key="AccentColor">#F2F2F2</Color>
+        <Color x:Key="TextColor">#F2F2F2</Color>
+        <Color x:Key="MutedColor">#9A9A9A</Color>
         <SolidColorBrush x:Key="BackgroundBrush" Color="{StaticResource BackgroundColor}"/>
         <SolidColorBrush x:Key="PanelBrush" Color="{StaticResource PanelColor}"/>
         <SolidColorBrush x:Key="PanelAltBrush" Color="{StaticResource PanelAltColor}"/>

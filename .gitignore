@@ -1,4 +1,4 @@
-﻿# Builds
+# Builds
 **/bin/
 **/obj/
 **/build/
@@ -13,6 +13,7 @@ publish/
 *.dll
 *.pdb
 *.jar
+!SpeedrunLauncherMod/gradle/wrapper/gradle-wrapper.jar
 
 # IDE / OS
 .vs/
@@ -25,8 +26,15 @@ Desktop.ini
 # Local config / secrets
 .env
 *.env
+!.env.example
+data/
 event.json
 profile.json
+settings.json
+history.json
+submission-queue.json
+submission-code.dpapi
+pack-key.dpapi
 config.local.json
 *.local.json
 

@@ -1,188 +1,131 @@
-# Speedrun Launcher V2
+# Chrono ISEN
 
-**Launcher officiel pour les événements Minecraft Speedrun**
+![Logo Chrono ISEN](assets/logo.png)
 
-Version du projet : V2
-Jeu : Minecraft Java Edition 26.3
-Catégorie : Any% Set Seed
-Système : Windows 10 / Windows 11
+Launcher Windows de l'événement ISEN Engineering (Minecraft speedrun) : instance isolée, pack de mods officiel strict, enregistrement FFmpeg, historique des runs et PB.
 
----
+Ancien nom du projet : SpeedrunLauncher. Le nom du dépôt, l'exécutable et le dossier de données `%LOCALAPPDATA%\SpeedrunLauncher` sont inchangés pour garder la continuité des installations existantes.
 
-## 1. Présentation du projet
+- Jeu : Minecraft Java Edition 26.3, Fabric Loader 0.20.1
+- Catégorie par défaut : Any% Set Seed, seed `3970080857894574269`
+- Système : Windows 10 / 11, .NET 8, CmlLib.Core 4.1.0
+- Mod menu : Java 21, Fabric (mixins), signal local v2
 
-Speedrun Launcher est un launcher personnalisé destiné à organiser des compétitions de speedrun sur Minecraft Java Edition. Il lance le jeu avec Fabric et le mod de chronomètre fourni, puis crée directement le monde de l'événement depuis le menu du jeu.
+## Ce que fait le launcher
 
-Il permet aux participants de lancer une partie avec une configuration identique, sans avoir à installer ou configurer manuellement les différents mods.
+1. Prépare une **instance Minecraft isolée** dans `%LOCALAPPDATA%\SpeedrunLauncher\instance\.minecraft` (le vrai `%APPDATA%\.minecraft` n'est plus utilisé). Un dossier d'instance personnalisé peut être défini dans `settings.json` (`instanceDirectory`).
+2. Vérifie le **pack officiel chiffré strict** : aucun jar en clair n'est livré dans le dossier publié. Au premier lancement sur un poste, le pack `mods.pack` est créé depuis les jars sources fournis à l'organisateur (mod menu + `timer-for-speedruns-v1.4.4.jar`, SHA-1 vérifié), puis les jars en clair du dossier publié sont supprimés. Ensuite, tout jar absent, modifié ou supplémentaire dans l'instance est retiré ou réparé depuis le pack avant le lancement, et les jars déchiffrés sont retirés après la session.
+3. Installe/vérifie Minecraft et Fabric via CmlLib, puis démarre le jeu en session solo hors ligne (mode existant du projet, inchangé : pas de multijoueur ni de services de compte).
+4. En jeu, le bouton « Lancer la run » signale le launcher (TCP loopback, jeton éphémère, protocole v2 : `start`/`finish`/`abandon`/`reset` avec run-id, catégorie, seed, nom de monde), crée le monde survie/normal/commandes désactivées/seed imposée, et l'enregistrement démarre.
+5. Boutons launcher pendant la run : **Split**, **Abandonner**, **Terminer**. Si Minecraft se ferme pendant une run, elle est classée `GameClosed` (code 0) ou `Crashed` (code non nul). Une run retrouvée en cours au redémarrage du launcher devient `Interrupted`.
+6. Historique complet dans `history.json` (temps final, splits, statut, vidéos, métadonnées), **PB** par catégorie/seed, et menu **Tentatives** dans le launcher : liste des tentatives de la plus récente à la plus ancienne, état de conversion, taille de la vidéo compressée, état d'envoi, clic sur la ligne ou bouton **Ouvrir** pour lancer l'enregistrement compressé dans le lecteur par défaut, bouton **Envoyer** pour soumettre manuellement. Aucun repli sur l'original non compressé.
+7. **Timer en jeu intégré** au mod Fabric (`RunTimer` + `HudTimerMixin`) : le datapack du mod tiers `timer-for-speedruns` ne se chargeait pas sans Fabric API / Resource Loader, donc rien ne s'affichait. Le chronomètre HUD Chrono ISEN est armé au clic « Lancer la run », démarre à la première frame dans le monde, continue pendant la pause et se réinitialise au retour au menu titre.
+8. Pendant une run, le bouton **World Options...** du menu pause Échap est retiré pour empêcher de changer difficulté, mode de jeu ou commandes en pleine run. Hors run, le menu pause reste celui de vanilla.
+9. Enregistrement FFmpeg de la **fenêtre Minecraft uniquement** (`gdigrab title=<titre exact>` de la fenêtre du processus de jeu lancé, jamais le bureau entier en repli silencieux : fenêtre introuvable = erreur claire, pas d'enregistrement). FPS et périphérique audio DirectShow optionnel configurables (`settings.json`). Conversion 720p/30 FPS H.264 + AAC en **file d'attente persistante** (`conversion-queue.json`) : une conversion interrompue par un crash repart au prochain démarrage. **Après conversion réussie et vérifiée** (fichier présent, taille > 0), l'enregistrement original non compressé est supprimé et l'historique est marqué (`originalRecordingDeleted`) ; jamais de suppression si la conversion est absente, vide, en cours ou en échec. Métadonnées JSON écrites à côté de chaque vidéo.
+10. Skin synchronisé automatiquement au lancement depuis le profil Minecraft public du pseudo (bouton **SYNCHRONISER LE SKIN DU PSEUDO** aussi disponible), ou importé en PNG 64×64 / 64×32 ; appliqué localement via un resource pack de l'instance isolée.
+11. Catégories/seeds multiples dans `event.json` (voir ci-dessous), sélection dans l'interface.
+12. **Envoi manuel des enregistrements** : dès qu'une run terminée est convertie, le launcher met la vidéo compressée en file, calcule son SHA-256 et l'envoie en parties reprenables au serveur Chrono ISEN. Le serveur vérifie le fichier, le stocke en privé, puis son **bot Discord** publie le lien, la personne et le temps dans le salon de validation avec les boutons Valider/Refuser. Fermeture ou coupure pendant l'upload : reprise des parties manquantes au prochain lancement. Configuration dans l'onglet Tentatives (API HTTPS, code participant protégé par DPAPI, envoi auto activé par défaut ; webhook seulement en secours optionnel). Voir `DISCORD_BOT.md` et `SUBMISSION_API.md`.
 
-Le chronomètre est fourni par `timer-for-speedruns-v1.4.4.jar`. Le launcher démarre l'enregistrement de l'écran au clic sur « Lancer la run » dans Minecraft.
+## Configuration
 
-## Installation Windows
+Fichiers dans `%LOCALAPPDATA%\SpeedrunLauncher` :
 
-L'installeur `SpeedrunLauncherSetup.exe` installe le launcher pour l'utilisateur courant, sans droits administrateur. Il crée un raccourci dans le menu Démarrer; un raccourci sur le Bureau peut être sélectionné pendant l'installation. La désinstallation retire l'application, mais conserve les profils, les skins, FFmpeg et les vidéos dans `%LOCALAPPDATA%\SpeedrunLauncher`.
+| Fichier | Rôle |
+|---|---|
+| `profile.json` | pseudo, skin |
+| `settings.json` | RAM, Java, résolution, plein écran, dossier d'instance, enregistrement, envoi manuel |
+| `event.json` | catégories, seeds, API d'envoi, webhook Discord |
+| `submission-queue.json` | file d'envoi des vidéos, parties déjà envoyées, reprise |
+| `submission-code.dpapi` | code participant protégé par DPAPI (Windows), jamais en clair |
+| `history.json` | historique des runs |
+| `conversion-queue.json` | file de conversion vidéo |
+| `mods\` | pack officiel chiffré `mods.pack` (aucun jar en clair déposé) |
+| `pack-key.dpapi` | clé du pack protégée par DPAPI (Windows), jamais en clair |
+| `instance\.minecraft\` | instance isolée du jeu |
+| `runs\` | vidéos originales, conversions, métadonnées JSON |
 
-FFmpeg n'est pas inclus dans l'installeur. Pour l'enregistrement, `ffmpeg.exe` doit être disponible sous `%LOCALAPPDATA%\SpeedrunLauncher\ffmpeg.exe` ou dans le `PATH` Windows. Le premier lancement de Minecraft peut aussi nécessiter une connexion Internet pour télécharger les composants du jeu et de Fabric.
+Exemple `event.json` :
 
-## 2. Configuration du jeu
+```json
+{
+  "version": "26.3",
+  "categories": [
+    { "id": "any-set-seed", "name": "Any% Set Seed", "seed": "3970080857894574269", "minecraftVersion": "26.3" },
+    { "id": "any-set-seed-alt", "name": "Any% Set Seed (alt)", "seed": "12345", "minecraftVersion": "26.3" }
+  ],
+  "submissionApiUrl": "https://chrono.example.fr",
+  "discordWebhook": ""
+}
+```
 
-| Paramètre                   | Configuration          |
-| --------------------------- | ---------------------- |
-| Jeu                         | Minecraft Java Edition |
-| Version                     | 26.3                   |
-| Catégorie                   | Any%                   |
-| Type de seed                | Set Seed               |
-| Système                     | Windows 10 / 11        |
-| Résolution d'enregistrement | Résolution native      |
-| Fréquence d'enregistrement  | 60 FPS                 |
+Ne commitez jamais `event.json` avec un vrai webhook : il est dans `.gitignore`. Le code participant ne va pas dans `event.json` : il est saisi dans l'onglet Tentatives et protégé localement par DPAPI. Avec le bot Discord côté serveur, `discordWebhook` peut rester vide.
 
-La version du jeu et la seed sont définies par les organisateurs et identiques pour tous les participants. Le launcher utilise Fabric Loader 0.20.1 pour Minecraft 26.3 et configure automatiquement le monde en survie, difficulté normale, commandes désactivées et seed imposée.
+## Prérequis
 
-### Lancement direct hors ligne
+- Windows 10/11 x64.
+- `ffmpeg.exe` (avec `gdigrab` et `libx264`) dans `%LOCALAPPDATA%\SpeedrunLauncher` ou dans le `PATH`. FFmpeg n'est pas inclus dans l'installeur.
+- Connexion Internet au premier lancement pour télécharger Minecraft/Fabric.
+- `timer-for-speedruns-v1.4.4.jar` fourni par l'organisateur : placé dans le dossier `mods` à côté du launcher publié, ou dans Téléchargements au premier lancement (SHA-1 vérifié avant création du manifeste).
 
-Le launcher s'appuie sur CmlLib.Core pour installer/vérifier Minecraft, installer les dépendances Fabric puis démarrer le profil Fabric dans `%APPDATA%\.minecraft` avec une session locale hors ligne. Aucune connexion ni authentification Microsoft n'est demandée. Ce mode est limité au jeu solo : le multijoueur, les services de compte et les profils/skins en ligne ne sont pas disponibles. Une connexion Internet peut rester nécessaire pour télécharger ou réparer les fichiers du jeu et les dépendances Fabric.
+## Build et tests (développeurs)
 
-## 3. Gestion des mods
+```powershell
+# Mod Fabric (JVM 25 requise par Fabric Loom 1.20.2 pour builder, compilation en release 21)
+cd SpeedrunLauncherMod
+.\gradlew.bat verifyPureTests
+.\gradlew.bat build
+# -> build\libs\speedrunlauncher-menu-1.0.0.jar
 
-Le launcher possède un pack de mods officiel, préparé et contrôlé par les organisateurs.
+# Tests Core (sans Minecraft ni WPF)
+cd ..
+dotnet run --project SpeedrunLauncher.Tests
 
-### Règles
+# Serveur + bot Discord
+dotnet run --project ChronoIsen.Server -c Release -- self-test
+docker compose up -d --build
 
-- Les mods officiels sont installés automatiquement.
-- Les participants ne peuvent pas ajouter de mods depuis le launcher.
-- Les fichiers du pack sont contrôlés avant le lancement.
-- Les modifications non autorisées doivent entraîner un blocage du lancement.
-- Les packs de ressources restent autorisés.
+# Launcher
+dotnet build SpeedrunLauncher.sln -c Release
+dotnet publish SpeedrunLauncher -c Release -r win-x64 --self-contained false `
+  -o SpeedrunLauncher\bin\Release\net8.0-windows\win-x64\publish-fixed
+```
 
-### Mods prévus
+Aucun jar en clair n'est copié au publish. Pour préparer un poste, déposer temporairement le mod compilé et le timer dans `mods\` à côté de l'exécutable : au premier lancement d'une run, le launcher crée le pack chiffré local puis supprime ces jars en clair du dossier publié. Un `mods.pack` pré-généré ne s'ouvre que sur le poste/utilisateur Windows dont la clé DPAPI l'a créé ; pour distribuer un pack fermé à plusieurs participants, il faut brancher le mode phrase secrète d'événement du Core dans l'interface.
 
-- `timer-for-speedruns-v1.4.4.jar`, fourni par l'organisateur.
-- Mod Speedrun Launcher qui remplace les boutons Solo/Multijoueur/Realms et crée le monde de run.
-- Sodium : optimisation graphique.
-- Lithium : optimisation des performances.
-- Full Bright : luminosité maximale.
-- Outils internes de gestion de la compétition.
+Installeur Inno Setup : publier en self-contained win-x64, préparer le payload (launcher, FFmpeg, jars du pack + `mods/pack-version.txt`), puis compiler `SpeedrunLauncherSetup.iss` pour obtenir `ChronoISEN-Setup-2.4.1.exe` (installation utilisateur, sans admin).
 
-Le launcher vérifie le SHA-1 du mod de chronomètre attendu. FFmpeg doit être installé sous `%LOCALAPPDATA%\SpeedrunLauncher\ffmpeg.exe` ou accessible depuis le `PATH` Windows.
+## Structure
 
-## 4. Interface du launcher
+- `SpeedrunLauncher` : interface WPF (fenêtre, lancement, enregistrement, signaux).
+- `SpeedrunLauncher.Core` : logique testable sans WPF/Minecraft (réglages, catégories, manifeste strict, historique/PB/splits, machine à états de run, arguments FFmpeg, file de conversion, envoi reprenable des enregistrements, notification Discord, protocole signal v2, skin resource pack).
+- `SpeedrunLauncher.Tests` : tests console autonomes du Core (aucune dépendance de test à télécharger).
+- `SpeedrunLauncherMod` : mod Fabric menu + création de monde + signal v2, Gradle Wrapper 9.9.0 (checksum de distribution épinglé).
+- `ChronoIsen.Server` : API de soumission, stockage privé des MP4, liens signés et bot Discord de validation/classement. Déploiement dans `DISCORD_BOT.md`.
 
-Le launcher possède une interface sombre inspirée de Minecraft, avec des accents verts.
+## Limites connues
 
-Fonctionnalités prévues :
+- La détection automatique de fin en jeu (mort du dragon, crédits…) n'est pas branchée : les API Minecraft 26.3 correspondantes n'ont pas été vérifiées, donc fin/abandon se font depuis le launcher ou par fermeture du jeu. Le protocole v2 et le mod savent déjà transporter `finish`/`abandon`/`reset`.
+- Sodium, Lithium et Full Bright ne sont pas inclus : ajoutez-les au pack officiel puis régénérez le manifeste si vous les validez pour 26.3.
+- Le skin est appliqué localement dans l'instance isolée uniquement ; ce n'est pas un skin de compte.
+- L'audio n'est capturé que si un périphérique DirectShow est renseigné dans `settings.json`.
+- Les contrôles locaux ne garantissent pas à eux seuls l'absence de triche ; validation par les organisateurs toujours nécessaire.
+- Le serveur et le bot Discord sont implémentés, mais ils doivent encore être déployés par l'organisateur avec un nom de domaine HTTPS, un token de bot, les IDs des salons/rôles et les codes participants (voir `DISCORD_BOT.md`). Aucun secret Discord n'est dans le dépôt ni dans le launcher.
 
-- Choix du pseudonyme.
-- Importation d'un skin Minecraft au format PNG.
-- Aperçu du skin en 3D.
-- Bouton « Lancer la run » à la place du bouton Solo.
-- Suppression des accès Multijoueur et Realms.
-- Accès aux options habituelles.
-- Accès aux packs de ressources.
-- Affichage de la version et de la seed imposées.
+## Pack de mods chiffré (.pack)
 
-## 5. Déroulement d'une run
+Aucun jar en clair n'est livré dans le dossier publié : le pack officiel est un
+fichier `mods.pack` chiffré en **AES-256-GCM** (manifeste SHA-256/SHA-1 et jars
+chiffrés ensemble, en-tête authentifié). Les jars ne sont déchiffrés qu'au
+lancement, dans le dossier `mods` de l'instance isolée, après vérification des
+hash en mémoire ; ils sont retirés après la session / à la fermeture, et au
+démarrage suivant en cas de crash. Aucune clé n'est dans le dépôt : soit une clé
+générée par l'organisateur et stockée côté participant protégée par DPAPI, soit
+(recommandé) une phrase secrète d'événement dérivée en PBKDF2-SHA256 et
+communiquée le jour J, ce qui empêche aussi d'ouvrir le pack avant l'événement.
 
-1. Le joueur ouvre Speedrun Launcher.
-2. Il renseigne son pseudonyme.
-3. Le launcher vérifie les fichiers du jeu et les mods.
-4. Le joueur clique sur « Lancer la run ».
-5. Le launcher vérifie/télécharge Minecraft et Fabric, installe les mods requis, puis démarre directement Minecraft Java en mode solo hors ligne, sans compte Microsoft ni launcher officiel.
-6. Dans le menu Minecraft, le joueur clique sur « Lancer la run ». Le monde prédéfini est créé automatiquement; l'enregistrement de l'écran démarre au même moment. Le mod fourni gère le chronomètre.
-7. Le bouton « Terminer la run » dans le launcher arrête proprement l'enregistrement. Le chronomètre demeure géré par son mod.
-8. La vidéo originale est conservée et une version 720p/30 FPS est créée automatiquement.
-9. Si un webhook Discord est configuré, le launcher transmet les métadonnées de la run.
-
-## 6. Enregistrement vidéo
-
-L'enregistrement est effectué à partir du clic en jeu en :
-
-- Capture : écran complet à la résolution native.
-- Fréquence : 60 FPS.
-- Format : MP4.
-- Audio : non capturé.
-
-Le bouton « Terminer la run » envoie la commande d'arrêt à FFmpeg afin de finaliser le MP4 avant la conversion. La vidéo originale est conservée dans `%LOCALAPPDATA%\SpeedrunLauncher\runs`.
-
-### Conversion automatique
-
-Après la run, la vidéo est convertie en :
-
-- Résolution : 1280 × 720.
-- Fréquence : 30 FPS.
-- Codec vidéo : H.264.
-- Audio : AAC.
-- Conteneur : MP4.
-
-Débit vidéo recommandé : 3 à 4 Mbps.
-
-La durée maximale d'une run étant de 30 minutes, la vidéo convertie devrait peser environ 700 à 950 Mo selon le débit choisi.
-
-## 7. Envoi automatique sur Discord
-
-L'envoi est entièrement automatisé.
-
-Le joueur n'a aucune manipulation à effectuer sur Discord.
-
-### Fonctionnement
-
-1. Le launcher termine la conversion vidéo.
-2. Il transmet la vidéo au système de stockage prévu.
-3. Le bot Discord récupère la vidéo ou son lien.
-4. Le bot publie automatiquement un message dans le salon prévu.
-
-### Informations publiées
-
-- Pseudonyme du joueur.
-- Seed utilisée.
-- Version de Minecraft.
-- Statut de validation de la run.
-
-Le temps reste géré et affiché par le mod de chronomètre; le launcher ne lui substitue pas un chronomètre local.
-
-## 8. Sécurité et intégrité des runs
-
-Le launcher doit vérifier :
-
-- La version de Minecraft.
-- La seed imposée.
-- Les fichiers des mods.
-- L'intégrité des fichiers du jeu utilisés par la compétition.
-- La configuration d'enregistrement.
-
-Les contrôles locaux ne garantissent pas à eux seuls l'absence de triche. Une validation complémentaire par les organisateurs sera nécessaire.
-
-## 9. Technologies envisagées
-
-| Fonction         | Technologie                    |
-| ---------------- | ------------------------------ |
-| Launcher Windows | C# / WPF                       |
-| Framework        | .NET 8                         |
-| Lancement Java   | CmlLib.Core                    |
-| Session de jeu   | CmlLib.Core (mode hors ligne)  |
-| Jeu              | Minecraft Java 26.3            |
-| Loader de mods   | Fabric Loader 0.20.1           |
-| Enregistrement   | FFmpeg ou solution équivalente |
-| Conversion vidéo | FFmpeg                         |
-| Bot Discord      | API Discord                    |
-| Stockage vidéo   | Stockage externe à définir     |
-
-## 10. Éléments restant à développer
-
-- [x] Lancement direct de Minecraft Java sans ouvrir le launcher officiel.
-- [x] Lancement solo hors ligne sans authentification Microsoft.
-- [x] Installation du profil Fabric et des mods requis.
-- [x] Intégration du mod de chronomètre fourni.
-- [ ] Aperçu 3D des skins.
-- [ ] Verrouillage et vérification des mods.
-- [x] Création automatique du monde avec la seed imposée.
-- [ ] Détection de la fin de run.
-- [x] Enregistrement de l'écran au clic sur « Lancer la run ».
-- [x] Conversion automatique en 720p / 30 FPS.
-- [ ] Création et connexion du bot Discord.
-- [ ] Stockage et transmission automatiques des vidéos.
-- [ ] Gestion des erreurs et des interruptions réseau.
-
----
-
-**Speedrun Launcher V2**
-
-*Une configuration identique pour tous. Une run enregistrée automatiquement. Un résultat transmis sans intervention du joueur.*
+Limite honnête : ce n'est pas un DRM. Minecraft doit lire les jars en clair
+pendant la partie et le launcher doit pouvoir déchiffrer sur le PC du
+participant ; un participant déterminé peut donc copier les jars pendant une
+session. Le pack chiffré empêche la copie triviale du dossier publié, pas
+l'extraction par quelqu'un qui contrôle sa machine. La vérification stricte du
+manifeste et la validation par les organisateurs restent nécessaires.
