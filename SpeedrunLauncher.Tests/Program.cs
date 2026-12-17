@@ -556,17 +556,13 @@ sealed class FakeSubmissionHandler : HttpMessageHandler
         if (uri.Host == "api.example.test" &&
             uri.AbsolutePath == "/v1/submissions/sub-1/complete")
         {
-            return Json("""
-                {
-                  "submissionId": "sub-1",
-                  "status": "submitted",
-                  "viewUrl": "https://videos.example.test/watch/sub-1",
-                  "submittedAt": "2026-12-17T08:00:00+01:00",
-                  "discordHandledByServer": """ + (DiscordHandledByServer ? "true" : "false") + """,
-                  "discordStatus": "pending",
-                  "discordMessageId": null
-                }
-                """);
+            return Json(
+                "{\"submissionId\":\"sub-1\",\"status\":\"submitted\"," +
+                "\"viewUrl\":\"https://videos.example.test/watch/sub-1\"," +
+                "\"submittedAt\":\"2026-12-17T08:00:00+01:00\"," +
+                "\"discordHandledByServer\":" +
+                (DiscordHandledByServer ? "true" : "false") +
+                ",\"discordStatus\":\"pending\",\"discordMessageId\":null}");
         }
         if (uri.Host == "storage.example.test")
         {
