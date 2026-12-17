@@ -181,6 +181,14 @@ app.MapPost("/v1/submissions", async (HttpRequest request) =>
     var now = DateTimeOffset.UtcNow;
     var result = await store.UpdateAsync<(Submission? Submission, IResult? Error)>(db =>
     {
+        // Le nom affiché suit toujours le pseudo du launcher.
+        var runUsername = (body.Run.Username ?? "").Trim();
+        if (runUsername.Length is >= 2 and <= 32 && !runUsername.Any(char.IsControl))
+        {
+            var stored = db.Participants.FirstOrDefault(p => p.Id == participant.Id);
+            if (stored is not null) stored.DisplayName = runUsername;
+            participant.DisplayName = runUsername;
+        }
         var existing = db.Submissions.FirstOrDefault(s =>
             s.ParticipantId == participant.Id && s.IdempotencyKey == idempotencyKey);
         if (existing is not null)
